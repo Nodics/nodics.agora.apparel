@@ -21,7 +21,7 @@ export const lifecycleFormGuidance: Readonly<Record<OrderLifecycleRequestType, s
   REFUND: 'Use refund requests for delayed, partial or status-review cases. Some refunds require reconciliation.',
   EXCHANGE: 'Choose the original item, preferred resolution and replacement product when known.',
   REPLACEMENT: 'Use replacement when the same or equivalent product should be shipped after inspection.',
-  APPEAL: 'Reference a rejected or delayed lifecycle case and explain why it should be reviewed.',
+  APPEAL: 'Choose a request to preview its appeal process. To submit an appeal, choose the reason and explain the rejection or delay.',
 });
 
 export function lifecycleReason(type: OrderLifecycleRequestType) {
@@ -41,11 +41,20 @@ export interface LifecycleRequestInput {
   readonly appealReason?: string;
 }
 
+/** An appeal submission requires a customer-selected reason and supporting explanation. */
+export function hasAppealEvidence(input: LifecycleRequestInput) {
+  return Boolean(input.appealReferenceCode?.trim() && input.appealReason?.trim() &&
+    input.reasonCode && lifecycleReasonOptions.APPEAL.includes(input.reasonCode));
+}
+
 export function lifecyclePayload(
   orderCode: string,
   requestType: OrderLifecycleRequestType,
   input: LifecycleRequestInput = {},
 ): OrderLifecyclePayload {
+  if (requestType === 'APPEAL' && !hasAppealEvidence(input)) {
+    throw new Error('Choose the affected request, select a reason and explain your appeal.');
+  }
   return {
     code: `${orderCode}:${requestType.toLowerCase()}:${Date.now()}`,
     requestType,
@@ -74,6 +83,15 @@ export async function previewLifecycleRequest(
   requestType: OrderLifecycleRequestType,
   input: LifecycleRequestInput = {},
 ) {
+  if (requestType === 'APPEAL') {
+    const appealReferenceCode = input.appealReferenceCode?.trim();
+    if (!appealReferenceCode) throw new Error('Choose the request you want to preview.');
+    return previewOrderLifecycleRequest(config, accessToken, orderCode, {
+      requestType,
+      policyVersion: '1',
+      evidence: { appealReferenceCode },
+    });
+  }
   return previewOrderLifecycleRequest(config, accessToken, orderCode, lifecyclePayload(orderCode, requestType, input));
 }
 

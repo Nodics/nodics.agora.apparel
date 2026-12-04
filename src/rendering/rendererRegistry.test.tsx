@@ -11,13 +11,15 @@ const actions = { onAdd: () => undefined, onCompare: () => undefined, onOpen: ()
 describe('hierarchical storefront renderer registry', () => {
   it('resolves customer over domain over commerce', () => {
     const commerce = () => <span>commerce</span>;
-    const telco = () => <span>telco</span>; const customer = () => <span>customer</span>;
+    const apparel = () => <span>apparel</span>;
+    const customer = () => <span>customer</span>;
     const registry = new RendererRegistry<{ value: string }>()
-      .register({ key: 'card', layer: 'commerce', component: commerce })
-      .register({ key: 'card', layer: 'domain', domain: 'telco', component: telco })
-      .register({ key: 'card', layer: 'customer', domain: 'telco', component: customer });
-    expect(registry.resolve('card', 'telco')).toBe(customer);
-    expect(registry.resolve('card', 'electronics')).toBe(commerce);
+      .register({ key: 'card', layer: 'commerce', component: commerce });
+    expect(registry.resolve('card', 'apparel')).toBe(commerce);
+    registry.register({ key: 'card', layer: 'domain', domain: 'apparel', component: apparel });
+    expect(registry.resolve('card', 'apparel')).toBe(apparel);
+    registry.register({ key: 'card', layer: 'customer', domain: 'apparel', component: customer });
+    expect(registry.resolve('card', 'apparel')).toBe(customer);
   });
 
   it('registers one Commerce fallback and only the Apparel domain renderer', () => {

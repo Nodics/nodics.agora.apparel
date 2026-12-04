@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -21,6 +21,30 @@ async function enterTestShipping(user: ReturnType<typeof userEvent.setup>) {
     await user.clear(screen.getByLabelText(label));
     await user.type(screen.getByLabelText(label), value);
   }
+}
+
+function shippingMethodsResponse() {
+  return jsonResponse({ data: { methods: [
+    { code: "STANDARD", label: "Standard", price: "0.00", currency: "USD",
+      promise: "3-5 business days", requiresAddress: true, returnEligible: true },
+    { code: "EXPRESS", label: "Express", price: "12.00", currency: "USD",
+      promise: "1-2 business days", requiresAddress: true, returnEligible: true },
+    { code: "STORE_PICKUP", label: "Store Pickup", price: "0.00", currency: "USD",
+      promise: "Ready for pickup", requiresAddress: false, returnEligible: true },
+  ] } });
+}
+
+function checkoutPaymentMethodsResponse(cardAvailable = true) {
+  return jsonResponse({
+    data: {
+      cartCode: "agora-cart-1",
+      cartRevision: 1,
+      methods: [
+        ...(cardAvailable ? [{ code: "CARD", label: "Card", collectionMode: "OFFLINE_CARD_TEST" }] : []),
+        { code: "CASH_ON_DELIVERY", label: "Cash on Delivery", collectionMode: "NONE" },
+      ],
+    },
+  });
 }
 
 function jsonResponse(body: unknown) {
@@ -682,6 +706,28 @@ describe("Agora storefront journey", () => {
     expect(screen.getByText("Quantity: 2")).toBeTruthy();
   });
 
+  it("shows published preference values as text and keeps configured destinations actionable", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (!isCmsPageRequest(input)) return jsonResponse({ data: { products: [] } });
+      const payload = await (await agoraCmsPageResponse()).json();
+      const header = payload.result.page.components.find((item: { renderer: string }) => item.renderer === "agora.header");
+      header.properties.preferences.push(
+        { label: "English only" },
+        { label: "Browse available edits", path: "/collections" },
+      );
+      return jsonResponse(payload);
+    }));
+    render(<StorefrontPage />);
+    const preferences = within(await screen.findByLabelText("Storefront preferences"));
+    for (const label of ["English", "USD", "English only"]) {
+      expect(preferences.getByText(label).tagName).toBe("SPAN");
+      expect(preferences.queryByRole("button", { name: label })).toBeNull();
+    }
+    await user.click(preferences.getByRole("button", { name: "Browse available edits" }));
+    expect(window.location.pathname).toBe("/collections");
+  });
+
   it("renders product interaction labels from the published header component", async () => {
     const user = userEvent.setup();
     vi.stubGlobal(
@@ -844,7 +890,11 @@ describe("Agora storefront journey", () => {
     );
   });
 
-  it("resolves a hard-refreshed coupon PDP route from Product discovery", async () => {
+  it.each(["open", "leave"])("handles a pending Product deep link when shoppers %s the page", async (action) => {
+    const user = userEvent.setup();
+    let release!: () => void;
+    const pendingDetail = new Promise<void>((resolve) => { release = resolve; });
+    const requested = vi.fn();
     window.history.pushState(
       {},
       "",
@@ -856,6 +906,8 @@ describe("Agora storefront journey", () => {
         const target = String(input);
         if (isCmsPageRequest(input)) return agoraCmsPageResponse();
         if (target.includes("/products/agoraStylePass5Coupon")) {
+          requested();
+          await pendingDetail;
           return jsonResponse({
             data: {
               product: {
@@ -892,12 +944,95 @@ describe("Agora storefront journey", () => {
     );
 
     render(<StorefrontPage />);
-
+    await waitFor(() => expect(requested).toHaveBeenCalled());
+    if (action === "leave") {
+      await user.click(screen.getByRole("button", { name: "Cart (0)" }));
+      await act(async () => { release(); });
+      expect(window.location.pathname).toBe("/cart");
+      expect(screen.getByRole("heading", { name: "Shopping cart" })).toBeTruthy();
+      expect(screen.queryByRole("heading", { name: "Agora Style Pass 5 Percent Coupon" })).toBeNull();
+      return;
+    }
+    await act(async () => { release(); });
     expect(
       await screen.findByRole("heading", {
         name: "Agora Style Pass 5 Percent Coupon",
       }),
     ).toBeTruthy();
+  });
+
+  it.each([false, true])("retires a closed signed basket without overwriting another tab's successor (%s)", async (successor) => {
+    const user = userEvent.setup();
+    const cartKey = "nodics.cart.default.agoraApparelStore";
+    const ownerKey = "nodics.backendCart.default.agoraApparelStore.alex";
+    const cartCode = "reviewed-cart";
+    const product = { productCode: "linenWrap", variantCode: "linenS", name: "Linen Wrap Dress", quantity: 1 };
+    const nextCart = JSON.stringify([{ productCode: "successorItem", quantity: 3 }]);
+    window.localStorage.setItem("nodics.storefront.customerSession", JSON.stringify({
+      accessToken: "signed-shopper", mode: "authenticated", customerId: "alex",
+    }));
+    window.localStorage.setItem(cartKey, JSON.stringify([product]));
+    window.localStorage.setItem(ownerKey, cartCode);
+    window.history.pushState({}, "", "/cart");
+    const edits: string[] = [];
+    let returnClosed!: () => void;
+    const pausedReply = new Promise<void>(resolve => { returnClosed = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, options?: RequestInit) => {
+      const url = new URL(String(input));
+      if (isCmsPageRequest(input)) return agoraCmsPageResponse();
+      if (url.pathname.endsWith("/carts/" + cartCode)) return jsonResponse({ data: {
+        cart: { code: cartCode, status: "ACTIVE", currency: "USD", revision: 1 },
+        entries: [{ ...product, code: "reviewed-line" }],
+      } });
+      if (options?.method === "DELETE" || options?.method === "PATCH") {
+        edits.push(options.method + " " + url.pathname);
+        await pausedReply;
+        return new Response(JSON.stringify({ code: "ERR_CART_CLOSED" }), { status: 409 });
+      }
+      return jsonResponse({ data: { products: [], items: [], entries: [] } });
+    }));
+    render(<StorefrontPage />);
+    const remove = await screen.findByRole("button", { name: "Remove" });
+    await act(async () => { await Promise.resolve(); });
+    if (successor) {
+      window.localStorage.setItem(ownerKey, "successor-cart");
+      window.localStorage.setItem(cartKey, nextCart);
+    } else {
+      window.localStorage.removeItem(ownerKey);
+    }
+    const quantity = screen.getByRole("spinbutton", { name: "Quantity for Linen Wrap Dress" });
+    fireEvent.change(quantity, { target: { value: "2" } });
+    await waitFor(() => expect(edits).toHaveLength(1));
+    await user.click(remove);
+    await act(async () => { returnClosed(); });
+    expect(await screen.findByText("This cart has closed. Open your order history to check its status.")).toBeTruthy();
+    expect(screen.getByText("Your cart is empty.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Refresh account cart" })).toBeNull();
+    expect(edits).toEqual(["PATCH /nodics/cart/v0/carts/reviewed-cart/entries/reviewed-line"]);
+    expect(window.localStorage.getItem(ownerKey)).toBe(successor ? "successor-cart" : null);
+    expect(window.localStorage.getItem(cartKey)).toBe(successor ? nextCart : "[]");
+  });
+
+  it("requires an owner-visible order before displaying return or refund actions", async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem("nodics.storefront.customerSession", JSON.stringify({
+      accessToken: "signed-in-customer-token", mode: "authenticated", customerId: "alex",
+    }));
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      calls.push(path);
+      if (isCmsPageRequest(input)) return agoraCmsPageResponse();
+      if (path.endsWith("/nodics/order/v0/orders")) return jsonResponse({ data: [] });
+      return jsonResponse({ data: { products: [], items: [] } });
+    }));
+    window.history.pushState({}, "", "/orders");
+    render(<StorefrontPage />);
+    await user.click(await screen.findByRole("button", { name: "Refresh orders" }));
+    expect(await screen.findByText("No orders yet.")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Lifecycle request details" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(Preview|Submit) RETURN$/ })).toBeNull();
+    expect(calls.filter(path => path.includes("/lifecycle"))).toHaveLength(0);
   });
 
   it("lists purchased coupon entitlements and reveals a customer-owned coupon code", async () => {
@@ -1012,6 +1147,18 @@ describe("Agora storefront journey", () => {
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }
+        if (target.includes("/nodics/backoffice/v0/bootstrap/public")) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                contractVersion: 1,
+                clientContractVersion: 1,
+                endpoints: { engagement: "http://localhost:4330/nodics/engagement" },
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
         if (
           target.includes(
             "/public/review-aggregates/PRODUCT/agoraLinenWrapDress",
@@ -1050,6 +1197,9 @@ describe("Agora storefront journey", () => {
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }
+        if (target.endsWith("/shipping/methods")) return shippingMethodsResponse();
+      if (target.endsWith("/checkouts/carts/agora-cart-1/payment-methods"))
+          return checkoutPaymentMethodsResponse();
         if (target.includes("/checkouts/place")) {
           return new Response(
             JSON.stringify({
@@ -1083,17 +1233,20 @@ describe("Agora storefront journey", () => {
                   code: "agora-cart-1",
                   currency: "USD",
                   status: "CALCULATED",
-                  revision: 2,
+                  revision: 1,
                 },
                 entries: [
                   {
                     code: "entry-1",
                     productCode: "agoraLinenWrapDress",
-                    sku: "agoraLinenWrapDress-default",
+                    variantCode: "agoraLinenWrapDressIvoryM",
+                    sku: "agoraLinenWrapDressIvoryM",
                     quantity: "1",
                     status: "ACTIVE",
                   },
                 ],
+                cartRevision: 1,
+                revision: 0,
                 subtotal: "129.00",
                 discountAmount: "0",
                 taxAmount: "6.45",
@@ -1118,7 +1271,8 @@ describe("Agora storefront journey", () => {
                   {
                     code: "entry-1",
                     productCode: "agoraLinenWrapDress",
-                    sku: "agoraLinenWrapDress-default",
+                    variantCode: "agoraLinenWrapDressIvoryM",
+                    sku: "agoraLinenWrapDressIvoryM",
                     quantity: "1",
                     status: "ACTIVE",
                   },
@@ -1137,7 +1291,7 @@ describe("Agora storefront journey", () => {
                   cartCode: "agora-cart-1",
                   status: "PLACED",
                   currency: "USD",
-                  totalAmount: "147.45",
+                  totalAmount: "135.45",
                 },
               ],
             }),
@@ -1155,7 +1309,8 @@ describe("Agora storefront journey", () => {
                   code: "storefront-order-confirmed",
                   cartCode: "agora-cart-1",
                   status: "PLACED",
-                  totalAmount: "147.45",
+                  totalAmount: "135.45",
+                  shippingMethod: "STANDARD",
                 },
                 entries: [
                   {
@@ -1166,6 +1321,10 @@ describe("Agora storefront journey", () => {
                   },
                 ],
                 lifecycle: [
+                  {
+                    code: "storefront-order-confirmed:earlier-return", orderCode: "storefront-order-confirmed",
+                    requestType: "RETURN", status: "REJECTED",
+                  },
                   {
                     code: "storefront-order-confirmed:return",
                     orderCode: "storefront-order-confirmed",
@@ -1450,20 +1609,22 @@ describe("Agora storefront journey", () => {
     expect(
       screen.getByRole("heading", { name: "Shipping information" }),
     ).toBeTruthy();
-    await user.click(
-      screen.getByRole("button", { name: /Express · USD 12.00/i }),
-    );
+    expect((screen.getByRole("button", { name: /Express · USD 12.00.*Unavailable at checkout/i }) as HTMLButtonElement).disabled).toBe(true);
+    await user.click(screen.getByRole("button", { name: /Standard · USD 0.00/i }));
     await user.click(
       screen.getByRole("button", { name: "Continue to payment" }),
     );
-    await user.type(screen.getByLabelText("Name on card"), "Test Customer");
+    await user.type(await screen.findByLabelText("Name on card"), "Test Customer");
+    expect(screen.getByRole("button", { name: "Cash on Delivery" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Wallet" })).toBeNull();
     expect(screen.getByRole("heading", { name: "Payment" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Review order" }));
     expect(
       screen.getByRole("heading", { name: "Review and place order" }),
     ).toBeTruthy();
     await waitFor(() => expect(screen.getByText(/Tax: USD 6.45/)).toBeTruthy());
-    expect(screen.getByText(/Total: USD 147.45/)).toBeTruthy();
+    expect(screen.getByText(/Total: USD 135.45/)).toBeTruthy();
+    expect(screen.queryByText(/you agree to pay the order total on delivery/)).toBeNull();
     await user.click(screen.getByRole("button", { name: "Place order" }));
     await waitFor(() =>
       expect(
@@ -1479,10 +1640,10 @@ describe("Agora storefront journey", () => {
     expect(screen.getByText(/Order storefront-order-confirmed/)).toBeTruthy();
     expect(screen.getByText(/Status: PLACED/)).toBeTruthy();
     expect(
-      screen.getByText(/Shipping: Express · 1-2 business days/),
+      screen.getByText(/Shipping: STANDARD/),
     ).toBeTruthy();
     expect(screen.getByText(/Payment: Card ending 4242/)).toBeTruthy();
-    expect(screen.getByText(/Total: USD 147.45/)).toBeTruthy();
+    expect(screen.getByText(/Total: USD 135.45/)).toBeTruthy();
     expect(
       screen.queryByRole("list", { name: "Completed checkout steps" }),
     ).toBeNull();
@@ -1492,14 +1653,14 @@ describe("Agora storefront journey", () => {
     );
     expect(
       screen.getByRole("button", {
-        name: /storefront-order-confirmed · PLACED · USD 147.45/,
+        name: /storefront-order-confirmed · PLACED · USD 135.45/,
       }),
     ).toBeTruthy();
     expect(
       screen.getByRole("heading", { name: /Order storefront-order-confirmed/ }),
     ).toBeTruthy();
     expect(screen.getByText(/Cart: agora-cart-1/)).toBeTruthy();
-    expect(screen.getByText(/Lifecycle records: 2/)).toBeTruthy();
+    expect(screen.getByText(/Lifecycle records: 3/)).toBeTruthy();
     expect(
       screen.getByText(
         /payment · refund-reconciliation · Refund review in progress/,
@@ -1521,7 +1682,7 @@ describe("Agora storefront journey", () => {
         /EXCHANGE · SUBMITTED · RMA RMA-storefront-order-confirmed-2 · replacement selection required/,
       ),
     ).toBeTruthy();
-    expect(screen.getByRole("list", { name: "RETURN timeline" })).toBeTruthy();
+    expect(screen.getAllByRole("list", { name: "RETURN timeline" })).toHaveLength(2);
     expect(
       screen.getByRole("list", { name: "EXCHANGE timeline" }),
     ).toBeTruthy();
@@ -1571,17 +1732,31 @@ describe("Agora storefront journey", () => {
       expect(screen.getByText(/EXCHANGE SUBMITTED/)).toBeTruthy(),
     );
     await user.click(screen.getByRole("button", { name: "APPEAL" }));
-    expect(screen.getByLabelText("Appeal reference code")).toBeTruthy();
-    expect(screen.getByLabelText("Appeal reason")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Submit APPEAL" }));
+    const appealPreview = screen.getByRole("button", { name: "Preview APPEAL" }) as HTMLButtonElement;
+    const appealSubmit = screen.getByRole("button", { name: "Submit APPEAL" }) as HTMLButtonElement;
+    expect(appealPreview.disabled).toBe(true);
+    expect(appealSubmit.disabled).toBe(true);
+    await user.selectOptions(screen.getByLabelText("Request to review"), "storefront-order-confirmed:return");
+    await user.click(appealPreview);
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
+      String(url).endsWith("/lifecycle/preview") && JSON.stringify(JSON.parse(String(init?.body))) ===
+        JSON.stringify({ requestType: "APPEAL", policyVersion: "1", evidence: { appealReferenceCode: "storefront-order-confirmed:return" } }),
+    )).toBe(true));
+    expect(appealSubmit.disabled).toBe(true);
+    expect(screen.queryByRole("option", { name: "RETURN_REJECTED" })).toBeNull();
+    await user.selectOptions(screen.getByLabelText("Request to review"), "storefront-order-confirmed:earlier-return");
+    await user.selectOptions(screen.getByLabelText("Lifecycle reason code"), "RETURN_REJECTED");
+    await user.type(screen.getByLabelText("Appeal reason"), "Please review the rejection notice.");
+    await user.click(appealSubmit);
     await waitFor(() =>
       expect(screen.getByText(/APPEAL SUBMITTED/)).toBeTruthy(),
     );
   }, 15_000);
 
-  it("blocks unauthenticated checkout after valid customer, shipping, and payment details", async () => {
+  it("requires a signed-in Cart before loading payment methods", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/shipping/methods")) return shippingMethodsResponse();
       if (isCmsPageRequest(input)) return agoraCmsPageResponse();
       return jsonResponse({
         data: {
@@ -1620,19 +1795,12 @@ describe("Agora storefront journey", () => {
     await user.click(
       screen.getByRole("button", { name: "Continue to payment" }),
     );
-    await user.type(screen.getByLabelText("Name on card"), "Test Customer");
-    await user.click(screen.getByRole("button", { name: "Review order" }));
-    await user.click(screen.getByRole("button", { name: "Place order" }));
-
-    expect(screen.getByRole("alert").textContent).toContain(
-      "Sign in before placing a live order.",
-    );
-    expect(
-      screen.getByRole("heading", { name: "Customer details" }),
-    ).toBeTruthy();
+    expect(screen.getByText("Sign in and sync your cart to see payment methods.")).toBeTruthy();
+    expect(screen.queryByLabelText("Name on card")).toBeNull();
+    expect((screen.getByRole("button", { name: "Review order" }) as HTMLButtonElement).disabled).toBe(true);
     expect(
       fetchMock.mock.calls.some(([target]) =>
-        String(target).includes("/checkouts/place"),
+        /\/payment-methods$|\/checkouts\/place/.test(String(target)),
       ),
     ).toBe(false);
   });
@@ -1875,7 +2043,35 @@ describe("Agora storefront journey", () => {
 
   it("blocks checkout placement until shipping and payment requirements are valid", async () => {
     const user = userEvent.setup();
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const placements: unknown[] = [];
+    let offerAvailable = true;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(input);
+      if (target.endsWith("/checkouts/place")) {
+        placements.push(JSON.parse(String(init?.body)));
+        return jsonResponse({ data: { orderCode: "cod-order", status: "PLACED" } });
+      }
+      if (target.endsWith("/orders/cod-order"))
+        return jsonResponse({ data: { order: { code: "cod-order", cartCode: "agora-cart-1", status: "PLACED" }, entries: [] } });
+      if (target.endsWith("/customer/authenticate"))
+        return jsonResponse({ data: { authToken: "buyer-token", loginId: "alex@example.com", email: "alex@example.com" } });
+      if (target.endsWith("/shipping/methods")) return shippingMethodsResponse();
+      if (target.endsWith("/checkouts/carts/agora-cart-1/payment-methods"))
+        return checkoutPaymentMethodsResponse(false);
+      if (target.endsWith("/calculations")) {
+        if (!offerAvailable) return new Response(JSON.stringify({
+          code: "ERR_PROMOTION_POLICY_NOT_ACTIVE", message: "private-owner-diagnostic",
+        }), { status: 409, headers: { "content-type": "application/json" } });
+        return jsonResponse({ data: { cart: { code: "agora-cart-1", status: "CALCULATED", revision: 1 },
+          entries: [{ code: "linen", productCode: "agoraLinenWrapDress", quantity: "1", status: "ACTIVE" }], cartRevision: 1, currency: "USD", totalAmount: "129.00" } });
+      }
+      if (target.includes("/nodics/cart/v0/carts"))
+        return jsonResponse({
+          data: {
+            cart: { code: "agora-cart-1", status: "ACTIVE", revision: 1 },
+            entries: [],
+          },
+        });
       if (isCmsPageRequest(input)) return agoraCmsPageResponse();
       return jsonResponse({
         data: {
@@ -1900,7 +2096,17 @@ describe("Agora storefront journey", () => {
       expect(screen.getAllByText("Linen Wrap Dress").length).toBeGreaterThan(0),
     );
     await user.click(screen.getAllByRole("button", { name: "Add to cart" })[0]);
-    await user.click(screen.getByRole("button", { name: /Cart \(1\)/ }));
+    await user.click(screen.getByRole("button", { name: "Account" }));
+    await user.clear(screen.getByLabelText("Customer email"));
+    await user.type(screen.getByLabelText("Customer email"), "alex@example.com");
+    await user.type(screen.getByLabelText("Customer password"), "customerPassword");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() =>
+      expect(screen.getAllByRole("status").some((status) =>
+        status.textContent?.includes("Signed in as alex@example.com"),
+      )).toBe(true),
+    );
+    await user.click(screen.getByRole("button", { name: /Cart (?:\(1\))?/ }));
     await user.click(
       screen.getByRole("button", { name: "Proceed to checkout" }),
     );
@@ -1913,7 +2119,9 @@ describe("Agora storefront journey", () => {
     await user.click(
       screen.getByRole("button", { name: "Continue to payment" }),
     );
-    await user.type(screen.getByLabelText("Name on card"), "Test Customer");
+    await user.click(await screen.findByRole("button", { name: "Cash on Delivery" }));
+    expect(screen.queryByRole("button", { name: "Card" })).toBeNull();
+    expect(screen.queryByLabelText("Name on card")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Review order" }));
     await user.click(screen.getByRole("button", { name: "Place order" }));
 
@@ -1928,6 +2136,26 @@ describe("Agora storefront journey", () => {
         String(target).includes("/checkouts/place"),
       ),
     ).toBe(false);
+    await user.type(screen.getByLabelText("Address line 1"), "Local test fixture");
+    await user.click(screen.getByRole("button", { name: "Continue to payment" }));
+    offerAvailable = false;
+    await user.click(screen.getByRole("button", { name: "Review order" }));
+    expect(await screen.findByText(/This store’s offers aren’t ready/)).toBeTruthy();
+    expect(screen.getByText("Total: Awaiting confirmation")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Place order" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByText("private-owner-diagnostic")).toBeNull();
+    expect(placements).toHaveLength(0);
+    offerAvailable = true;
+    await user.click(screen.getByRole("button", { name: "Check total again" }));
+    await waitFor(() => expect(screen.queryByText(/This store’s offers aren’t ready/)).toBeNull());
+    const confirm = screen.getByRole("button", {
+      name: "Place order",
+      description: "By placing this order, you agree to pay the order total on delivery.",
+    });
+    expect(placements).toHaveLength(0);
+    await user.click(confirm);
+    await waitFor(() => expect(placements).toHaveLength(1));
+    expect(placements[0]).toMatchObject({ paymentMethod: "CASH_ON_DELIVERY", acceptTerms: true });
   });
 
   it.each(["http", "network"])(

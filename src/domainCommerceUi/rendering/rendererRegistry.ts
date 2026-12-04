@@ -1,6 +1,6 @@
 import type { ComponentType } from 'react';
 
-export type StorefrontDomain = 'apparel' | 'electronics' | 'telco';
+export type StorefrontDomain = 'apparel';
 export type RendererLayer = 'commerce' | 'domain' | 'customer';
 
 export interface RendererRegistration<Props> {

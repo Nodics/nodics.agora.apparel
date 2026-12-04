@@ -4,7 +4,7 @@ import {
   listingLocationSearch,
 } from "../listing/listingLocation";
 import type { CSSProperties } from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowUpRight,
@@ -28,10 +28,12 @@ import {
   addCartEntry,
   addShoppingListEntry,
   calculateCart,
+  CommerceRequestError,
   createCart,
   readCart,
   getProduct,
   listCustomerOrders,
+  listCheckoutPaymentMethods,
   listDigitalEntitlements,
   listProducts,
   listReturnMethods,
@@ -72,22 +74,24 @@ import {
   apparelSizeOptions as productSizeOptions,
   apparelVariantForSelection as productVariantForSelection,
 } from "../accelerators/apparel/apparelOptions";
-import { cartEntryKey, useLocalCart } from "../cart/cartState";
+import { cartEntryKey, sameCartSelection, useLocalCart } from "../cart/cartState";
+import { useSavedForLater } from "../cart/useSavedForLater";
 import {
   maskedPaymentLabel,
+  normalizePaymentOptions,
   normalizeShippingOptions,
   paymentOption,
-  paymentOptions,
-  shippingOption,
+  type PaymentOption,
   shippingOptions,
-  shippingPrice,
   type ShippingOption,
 } from "../checkout/checkoutOptions";
 import {
+  checkoutPlacementError,
   paymentResultViewModel,
   type PaymentResultViewModel,
 } from "../checkout/paymentResult";
 import {
+  formatQuotedAmount,
   paymentProviderToken as checkoutPaymentProviderToken,
   validateCheckoutSnapshot,
 } from "../checkout/checkoutValidation";
@@ -133,6 +137,7 @@ import {
 } from "../media/productVisual";
 import {
   lifecycleAutomationPlan,
+  hasAppealEvidence,
   lifecycleFormGuidance,
   lifecycleReasonOptions,
   lifecycleSummary,
@@ -188,8 +193,8 @@ type RouteState = {
   readonly checkoutStep?: CheckoutStep;
   readonly productSlug?: string;
 };
-const orderCode = () => `storefront-order-${Date.now()}`;
-const idempotencyKey = () => `storefront-checkout-${Date.now()}`;
+const orderCode = () => `storefront-order-${crypto.randomUUID()}`;
+const idempotencyKey = () => `storefront-checkout-${crypto.randomUUID()}`;
 const checkoutCouponStorageKey = "nodics.storefront.checkoutCouponCode";
 const EMPTY_PRODUCT_FILTERS: ProductFilterState = Object.freeze({
   availability: [],
@@ -641,6 +646,7 @@ export function StorefrontPage() {
   const [customerSession, setCustomerSession] = useState<CustomerSession>(
     initialCustomerSession,
   );
+  const savedForLater = useSavedForLater(runtimeConfig, customerSession.accessToken);
   const [view, setView] = useState<View>(initialRouteState.view);
   const [activeHeroIndex, setActiveHeroIndex] = useState(0);
   const [headerScrolled, setHeaderScrolled] = useState(false);
@@ -680,6 +686,7 @@ export function StorefrontPage() {
   const [pendingProductSlug, setPendingProductSlug] = useState<
     string | undefined
   >(initialRouteState.productSlug);
+  const latestProductRequest = useRef(0);
   const pendingProductSlugLookupRef = useRef<string | undefined>(undefined);
   const [selectedVariantCode, setSelectedVariantCode] = useState<string>();
   const [quickView, setQuickView] = useState<ProductCard>();
@@ -695,6 +702,7 @@ export function StorefrontPage() {
   const [accountPanelOpen, setAccountPanelOpen] = useState(false);
   const [confirmation, setConfirmation] = useState<CheckoutPlacementResponse>();
   const [paymentResult, setPaymentResult] = useState<PaymentResultViewModel>();
+  const orderSession = useRef(customerSession.accessToken);
   const [orderDetail, setOrderDetail] = useState<CustomerOrderDetailResponse>();
   const [orderHistory, setOrderHistory] = useState<
     readonly CustomerOrderSummary[]
@@ -730,26 +738,39 @@ export function StorefrontPage() {
       promise: "Bring the item to store",
     },
   ]);
+  const savedAccountCart = (session: CustomerSession) => {
+    if (!session.accessToken || !session.customerId) return undefined;
+    try {
+      return window.localStorage.getItem(
+        `nodics.backendCart.${runtimeConfig.enterpriseCode}.${runtimeConfig.storeCode}.${session.customerId}`,
+      ) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  };
   const [backendCartCode, setBackendCartCode] = useState<string | undefined>(
-    () => {
-      if (!customerSession.accessToken) return undefined;
-      try {
-        return (
-          window.localStorage.getItem(
-            `nodics.backendCart.${runtimeConfig.enterpriseCode}.${runtimeConfig.storeCode}.${customerSession.customerId}`,
-          ) ?? undefined
-        );
-      } catch {
-        return undefined;
-      }
-    },
+    () => savedAccountCart(customerSession),
   );
   const backendCartCodeRef = useRef(backendCartCode);
-  const [backendCartRevision, setBackendCartRevision] = useState("0");
+  const [backendCartRevision, setCartRevision] = useState("0");
+  const cartRevisionRef = useRef("0");
+  const setBackendCartRevision = useCallback((revision: string) => {
+    cartRevisionRef.current = revision;
+    setCartRevision(revision);
+  }, []);
+  const [paymentAvailability, setPaymentAvailability] = useState<{
+    scope: symbol;
+    methods: readonly PaymentOption[];
+    requiresPhysicalDelivery?: boolean;
+  }>();
+  const [confirmedPaymentLabel, setConfirmedPaymentLabel] = useState<string>();
   const [backendEntryCodes, setBackendEntryCodes] = useState<
     Readonly<Record<string, string>>
   >({});
   const [syncStatus, setSyncStatus] = useState("");
+  const [accountCartDiffers, setAccountCartDiffers] = useState(false);
+  const calculationRequest = useRef(0);
+  const [calculationIssue, setCalculationIssue] = useState<string>();
   const [backendCartCalculation, setBackendCartCalculation] =
     useState<CartCalculationResponse>();
   const [wishlistProductCodes, setWishlistProductCodes] = useState<
@@ -764,6 +785,7 @@ export function StorefrontPage() {
     >
   >({ WISHLIST: {}, COMPARE: {} });
   const [listStatus, setListStatus] = useState<string>();
+  const listRequestVersions = useRef({ WISHLIST: 0, COMPARE: 0 });
   const [promotionStatus, setPromotionStatus] = useState<string>();
   const [backendPromotionDiscount, setBackendPromotionDiscount] =
     useState<number>();
@@ -824,7 +846,14 @@ export function StorefrontPage() {
   );
   const cart = useLocalCart(
     `nodics.cart.${runtimeConfig.enterpriseCode}.${runtimeConfig.storeCode}`,
+    () => !backendCartCodeRef.current || !customerSession.accessToken ||
+      savedAccountCart(customerSession) === backendCartCodeRef.current,
   );
+  useEffect(() => {
+    setCalculationIssue(undefined);
+    setBackendCartCalculation(undefined);
+    return () => { calculationRequest.current++; };
+  }, [customerSession.accessToken, backendCartCode, cart.entries, checkoutForm.couponCode]);
   const cartMutationQueue = useRef<Promise<unknown>>(Promise.resolve());
   const queueCartMutation = <T,>(operation: () => Promise<T>): Promise<T> => {
     const result = cartMutationQueue.current
@@ -833,18 +862,77 @@ export function StorefrontPage() {
     cartMutationQueue.current = result;
     return result;
   };
+  const retireClosedCart = (cartCode: string, token: string) => {
+    if (backendCartCodeRef.current !== cartCode || orderSession.current !== token) return;
+    const storedCart = savedAccountCart(customerSession);
+    // A different tab may have started a successor in the same Store.
+    cart.clear(!storedCart || storedCart === cartCode);
+    backendCartCodeRef.current = undefined;
+    setBackendCartCode(undefined);
+    setBackendCartRevision("0");
+    setBackendEntryCodes({});
+    setBackendCartCalculation(undefined);
+    setAccountCartDiffers(false);
+    setSyncStatus("");
+    setError("This cart has closed. Open your order history to check its status.");
+  };
+  const cartEditFailed = (error: unknown, code: string | undefined, token: string | undefined, message: string) => {
+    if (token !== orderSession.current || code !== backendCartCodeRef.current) return;
+    if (code && token && error instanceof CommerceRequestError && error.status === 409 && error.code === "ERR_CART_CLOSED") {
+      retireClosedCart(code, token);
+      return;
+    }
+    setAccountCartDiffers(true);
+    setSyncStatus(message);
+  };
+  const restoreAccountCart = (response: Awaited<ReturnType<typeof readCart>>) => {
+    const current = new Map(cart.currentEntries.current.map(entry => [cartEntryKey(entry), entry]));
+    const items = response.entries.map(entry => {
+      const previous = current.get(cartEntryKey(entry));
+      return { ...previous, productCode: entry.productCode, variantCode: entry.variantCode,
+        name: previous?.name ?? humanizeCodeLabel(entry.productCode), quantity: Number(entry.quantity),
+        price: entry.unitAmount === undefined ? previous?.price : { currency: response.cart.currency, unitAmount: entry.unitAmount } };
+    });
+    cart.replace(items);
+    setBackendEntryCodes(Object.fromEntries(response.entries.map(entry => [cartEntryKey(entry), entry.code])));
+    setBackendCartRevision(String(response.cart.revision ?? "0"));
+    setAccountCartDiffers(false);
+  };
+  const reloadAccountCart = async () => {
+    const token = customerSession.accessToken;
+    if (!token || !backendCartCode) return;
+    try {
+      await cartMutationQueue.current.catch(() => undefined);
+      const response = await readCart(runtimeConfig, token, backendCartCode);
+      if (token !== orderSession.current || backendCartCode !== backendCartCodeRef.current) return;
+      if (response.cart.code !== backendCartCode) return;
+      if (response.cart.status !== "ACTIVE") {
+        retireClosedCart(backendCartCode, token);
+        return;
+      }
+      restoreAccountCart(response);
+      setView("cart");
+      setSyncStatus("Your account cart is ready to review.");
+    } catch {
+      setError("Your account cart could not be refreshed. Try again.");
+    }
+  };
   useEffect(() => {
-    if (!backendCartCode || !customerSession.accessToken) return;
+    const token = customerSession.accessToken;
+    if (!backendCartCode || !token) return;
     let active = true;
     void readCart(runtimeConfig, customerSession.accessToken, backendCartCode)
       .then((response) => {
-        if (!active) return;
+        if (!active || response.cart.code !== backendCartCode || backendCartCodeRef.current !== backendCartCode) return;
         if (response.cart.status !== "ACTIVE") {
-          cart.clear();
-          backendCartCodeRef.current = undefined;
-          setBackendCartCode(undefined);
+          retireClosedCart(backendCartCode, token);
           return;
         }
+        if (cart.currentEntries.current.length === 0 && response.entries.length > 0) {
+          restoreAccountCart(response);
+          return;
+        }
+        setAccountCartDiffers(!sameCartSelection(cart.currentEntries.current, response.entries));
         setBackendCartRevision(String(response.cart.revision ?? "0"));
         setBackendEntryCodes(
           Object.fromEntries(
@@ -862,12 +950,18 @@ export function StorefrontPage() {
       active = false;
     };
   }, [customerSession.accessToken]);
+  const lastStoredCart = useRef<{ key: string; code: string } | undefined>(undefined);
   useEffect(() => {
     if (!customerSession.accessToken) return;
     try {
       const key = `nodics.backendCart.${runtimeConfig.enterpriseCode}.${runtimeConfig.storeCode}.${customerSession.customerId}`;
-      if (backendCartCode) window.localStorage.setItem(key, backendCartCode);
-      else window.localStorage.removeItem(key);
+      if (backendCartCode) {
+        window.localStorage.setItem(key, backendCartCode);
+        lastStoredCart.current = { key, code: backendCartCode };
+      } else if (lastStoredCart.current?.key === key) {
+        if (window.localStorage.getItem(key) === lastStoredCart.current.code) window.localStorage.removeItem(key);
+        lastStoredCart.current = undefined;
+      }
     } catch {
       /* Browser storage may be disabled. */
     }
@@ -1168,7 +1262,7 @@ export function StorefrontPage() {
   }, [rootCollectionCode]);
 
   useEffect(() => {
-    if (!pendingProductSlug || selected?.slug === pendingProductSlug) return;
+    if (view !== "pdp" || !pendingProductSlug || selected?.slug === pendingProductSlug) return;
     const candidate = [...products, ...homeProducts].find(
       (product) => product.slug === pendingProductSlug,
     );
@@ -1219,7 +1313,7 @@ export function StorefrontPage() {
       if (pendingProductSlugLookupRef.current === pendingProductSlug)
         pendingProductSlugLookupRef.current = undefined;
     };
-  }, [homeProducts, pendingProductSlug, products, selected?.slug]);
+  }, [view, homeProducts, pendingProductSlug, products, selected?.slug]);
 
   useEffect(() => {
     let active = true;
@@ -1233,10 +1327,10 @@ export function StorefrontPage() {
         setCheckoutForm((current) => ({
           ...current,
           shippingMethod: methods.some(
-            (method) => method.code === current.shippingMethod,
+            (method) => method.code === current.shippingMethod && method.price === 0,
           )
             ? current.shippingMethod
-            : (methods[0]?.code ?? ""),
+            : (methods.find((method) => method.price === 0)?.code ?? ""),
         }));
       })
       .catch(() => {
@@ -1266,9 +1360,13 @@ export function StorefrontPage() {
   }, []);
 
   const openProduct = (productCode: string, preferredVariantCode?: string) => {
+    const requestId = ++latestProductRequest.current;
+    const origin = window.location.href;
+    const isCurrent = () => requestId === latestProductRequest.current && window.location.href === origin;
     setError(undefined);
     void getProduct(runtimeConfig, productCode)
       .then((response) => {
+        if (!isCurrent()) return;
         setSelected(response.product);
         setSelectedVariantCode(
           preferredVariantCode &&
@@ -1291,6 +1389,7 @@ export function StorefrontPage() {
         void loadProductReviews(response.product.productCode);
       })
       .catch((nextError: unknown) => {
+        if (!isCurrent()) return;
         setError(
           nextError instanceof Error
             ? nextError.message
@@ -1483,18 +1582,22 @@ export function StorefrontPage() {
   ) => {
     const nextQuantity = cart.add(product, quantityToAdd, variantCode);
     setBackendCartCalculation(undefined);
+    let originalCart = backendCartCodeRef.current;
+    const token = customerSession.accessToken;
     void queueCartMutation(async () => {
+      if (token !== orderSession.current || (originalCart && originalCart !== backendCartCodeRef.current)) return;
       const cartCode = await ensureBackendCart();
+      originalCart = cartCode;
       return cartCode && customerSession.accessToken
         ? addCartEntry(runtimeConfig, customerSession.accessToken, cartCode, {
             productCode: product.productCode,
             variantCode,
             quantity: String(nextQuantity),
-          })
+          }, cartRevisionRef.current)
         : undefined;
     })
       .then((response) => {
-        if (!response) return;
+        if (!response || token !== orderSession.current || originalCart !== backendCartCodeRef.current) return;
         setBackendCartCode(response.cart.code);
         setBackendCartRevision(
           String(response.cart.revision ?? backendCartRevision),
@@ -1512,11 +1615,8 @@ export function StorefrontPage() {
           }));
         setSyncStatus("Cart saved");
       })
-      .catch(() =>
-        setSyncStatus(
-          "Your items are saved on this device. We could not sync your cart; please try again.",
-        ),
-      );
+      .catch(error => cartEditFailed(error, originalCart, token,
+        "Refresh your account cart to check which items were saved."));
   };
 
   const mergeShoppingList = (
@@ -1535,26 +1635,40 @@ export function StorefrontPage() {
     else setCompareProductCodes(productCodes.slice(0, 4));
     setBackendListEntryCodes((current) => ({
       ...current,
-      [listType]: { ...current[listType], ...entryCodes },
+      [listType]: entryCodes,
     }));
   };
 
-  const syncShoppingListsFromBackend = async (session: CustomerSession) => {
-    if (!session.accessToken) return;
-    try {
-      const [wishlist, compare] = await Promise.all([
-        readShoppingList(runtimeConfig, session.accessToken, "WISHLIST"),
-        readShoppingList(runtimeConfig, session.accessToken, "COMPARE"),
-      ]);
-      mergeShoppingList("WISHLIST", wishlist.entries);
-      mergeShoppingList("COMPARE", compare.entries);
-      setListStatus("Your saved items are up to date");
-    } catch {
-      setListStatus(
-        "Local wishlist and compare fallback; backend lists unavailable",
-      );
+  useEffect(() => {
+    // Restore both lists from their owner for this signed shopper, including on reload.
+    const token = customerSession.accessToken;
+    const versions = listRequestVersions.current;
+    const initial = { ...versions };
+    let active = true;
+    setWishlistProductCodes([]);
+    setCompareProductCodes([]);
+    setBackendListEntryCodes({ WISHLIST: {}, COMPARE: {} });
+    setListStatus(undefined);
+    if (token) {
+      void Promise.all([
+        readShoppingList(runtimeConfig, token, "WISHLIST"),
+        readShoppingList(runtimeConfig, token, "COMPARE"),
+      ]).then(([wishlist, compare]) => {
+        if (!active) return;
+        if (versions.WISHLIST === initial.WISHLIST) mergeShoppingList("WISHLIST", wishlist.entries);
+        if (versions.COMPARE === initial.COMPARE) mergeShoppingList("COMPARE", compare.entries);
+        if (versions.WISHLIST === initial.WISHLIST && versions.COMPARE === initial.COMPARE)
+          setListStatus("Your saved items are up to date");
+      }).catch(() => {
+        if (active) setListStatus("Your saved lists could not be loaded.");
+      });
     }
-  };
+    return () => {
+      active = false;
+      versions.WISHLIST++;
+      versions.COMPARE++;
+    };
+  }, [customerSession.accessToken, customerSession.customerId]);
 
   const toggleShoppingList = (
     listType: StorefrontShoppingListType,
@@ -1578,6 +1692,7 @@ export function StorefrontPage() {
       return;
     }
 
+    const requestVersion = ++listRequestVersions.current[listType];
     const backendEntryCode =
       backendListEntryCodes[listType][product.productCode];
     const backendAction =
@@ -1603,12 +1718,15 @@ export function StorefrontPage() {
 
     void backendAction
       .then((response) => {
+        if (listRequestVersions.current[listType] !== requestVersion) return;
         if (response) mergeShoppingList(listType, response.entries);
         setListStatus(
           `${product.name ?? product.productCode} ${exists ? "removed from" : "added to"} ${label}`,
         );
       })
-      .catch(() => setListStatus(localMessage));
+      .catch(() => {
+        if (listRequestVersions.current[listType] === requestVersion) setListStatus(localMessage);
+      });
   };
 
   const toggleWishlist = (product: ProductCard) => {
@@ -1641,7 +1759,7 @@ export function StorefrontPage() {
     if (!session.accessToken || cart.entries.length === 0) return;
     const cartCode = await ensureBackendCart(session);
     if (!cartCode) return;
-    let latestRevision = backendCartRevision;
+    let latestRevision = cartRevisionRef.current;
     const nextEntryCodes: Record<string, string> = {};
     for (const entry of cart.entries) {
       const response = await addCartEntry(
@@ -1653,6 +1771,7 @@ export function StorefrontPage() {
           variantCode: entry.variantCode,
           quantity: String(entry.quantity),
         },
+        latestRevision,
       );
       latestRevision = String(response.cart.revision ?? latestRevision);
       const backendEntry = response.entries.find(
@@ -1663,6 +1782,17 @@ export function StorefrontPage() {
     setBackendCartRevision(latestRevision);
     setBackendEntryCodes((current) => ({ ...current, ...nextEntryCodes }));
     setSyncStatus("Cart saved to your account");
+  };
+
+  const resetCustomerOrders = (session: CustomerSession) => {
+    orderSession.current = session.accessToken;
+    setOrderHistory([]);
+    setOrderDetail(undefined);
+    setSelectedOrderCode(undefined);
+    setOrderHistoryStatus(undefined);
+    setLifecyclePreview(undefined);
+    setLifecycleStatus(undefined);
+    setConfirmation(undefined);
   };
 
   const signIn = async () => {
@@ -1683,12 +1813,15 @@ export function StorefrontPage() {
           authForm.loginId,
         email: response.email || authForm.loginId,
       };
+      const retainedCart = savedAccountCart(nextSession);
+      backendCartCodeRef.current = retainedCart;
+      setBackendCartCode(retainedCart);
+      resetCustomerOrders(nextSession);
       saveAgoraCustomerSession(nextSession);
       setCustomerSession(nextSession);
       setCheckoutForm((current) => ({ ...current, email: nextSession.email }));
       setAuthStatus(`Signed in as ${nextSession.email}`);
-      await syncLocalCartToBackend(nextSession);
-      await syncShoppingListsFromBackend(nextSession);
+      if (!retainedCart) await syncLocalCartToBackend(nextSession);
       await loadCouponWallet(nextSession);
     } catch (nextError) {
       setAuthStatus(undefined);
@@ -1715,8 +1848,10 @@ export function StorefrontPage() {
       ...runtimeConfig,
       customerAccessToken: undefined,
     });
+    resetCustomerOrders(nextSession);
     setCustomerSession(nextSession);
     setBackendCartCode(undefined);
+    setAccountCartDiffers(false);
     setBackendCartRevision("0");
     setBackendEntryCodes({});
     setBackendCartCalculation(undefined);
@@ -1730,28 +1865,33 @@ export function StorefrontPage() {
     setAuthStatus("Signed out");
   };
 
+  const editAccountEntry = (
+    cartCode: string,
+    token: string,
+    edit: (revision: string) => ReturnType<typeof updateCartEntry>,
+  ) => {
+    void queueCartMutation(async () => {
+      if (backendCartCodeRef.current !== cartCode || orderSession.current !== token) return;
+      try {
+        const response = await edit(cartRevisionRef.current);
+        if (backendCartCodeRef.current !== cartCode || orderSession.current !== token || response.cart.code !== cartCode) return;
+        setBackendCartRevision(String(response.cart.revision ?? cartRevisionRef.current));
+        setSyncStatus("Cart saved");
+      } catch (error) {
+        cartEditFailed(error, cartCode, token, "Refresh your account cart to check the saved quantity.");
+      }
+    });
+  };
+
   const removeFromCart = (productCode: string) => {
     cart.remove(productCode);
     setBackendCartCalculation(undefined);
     const entryCode = backendEntryCodes[productCode];
     if (!backendCartCode || !entryCode || !customerSession.accessToken) return;
-    void removeCartEntry(
-      runtimeConfig,
-      customerSession.accessToken,
-      backendCartCode,
-      entryCode,
-    )
-      .then((response) => {
-        setBackendCartRevision(
-          String(response.cart.revision ?? backendCartRevision),
-        );
-        setSyncStatus("Cart saved");
-      })
-      .catch(() =>
-        setSyncStatus(
-          "Removed on this device. We could not update your account cart; please try again.",
-        ),
-      );
+    const token = customerSession.accessToken;
+    editAccountEntry(backendCartCode, token, revision =>
+      removeCartEntry(runtimeConfig, token, backendCartCode, entryCode, revision),
+    );
   };
 
   const addSelectedToCart = () => {
@@ -1792,24 +1932,10 @@ export function StorefrontPage() {
       removeFromCart(productCode);
       return;
     }
-    void updateCartEntry(
-      runtimeConfig,
-      customerSession.accessToken,
-      backendCartCode,
-      entryCode,
-      String(safeQuantity),
-    )
-      .then((response) => {
-        setBackendCartRevision(
-          String(response.cart.revision ?? backendCartRevision),
-        );
-        setSyncStatus("Cart saved");
-      })
-      .catch(() =>
-        setSyncStatus(
-          "Quantity changed on this device. We could not update your account cart; please try again.",
-        ),
-      );
+    const token = customerSession.accessToken;
+    editAccountEntry(backendCartCode, token, revision =>
+      updateCartEntry(runtimeConfig, token, backendCartCode, entryCode, String(safeQuantity), revision),
+    );
   };
 
   const updateCheckout = (field: keyof typeof checkoutForm, value: string) => {
@@ -1817,11 +1943,15 @@ export function StorefrontPage() {
     setCheckoutForm((current) => ({ ...current, [field]: value }));
   };
 
-  const promotionPayload = (cartCode?: string) => {
+  const itemsPriced = cart.entries.every(entry =>
+    moneyAmount(entry.price?.unitAmount) !== undefined && entry.price?.currency === runtimeConfig.currency);
+  const reviewedSubtotal = moneyAmount(backendCartCalculation?.subtotal ?? backendCartCalculation?.totals?.subtotal);
+  const displayedSubtotal = reviewedSubtotal ?? (itemsPriced ? cart.subtotal : undefined);
+  const promotionPayload = (subtotal: number, cartCode?: string) => {
     const couponCode = checkoutForm.couponCode.trim();
     return {
       cartCode,
-      subtotal: cart.subtotal.toFixed(2),
+      subtotal: subtotal.toFixed(2),
       productCodes: cart.entries.map((entry) => entry.productCode),
       currency: runtimeConfig.currency,
       ...(couponCode ? { couponCode } : {}),
@@ -1833,19 +1963,42 @@ export function StorefrontPage() {
     revision = backendCartRevision,
     session = customerSession,
   ) => {
+    const requestId = ++calculationRequest.current;
     if (!cartCode || !session.accessToken || cart.entries.length === 0) {
       setBackendCartCalculation(undefined);
+      setCalculationIssue(undefined);
       return undefined;
     }
-    const calculation = await calculateCart(
-      runtimeConfig,
-      session.accessToken,
-      cartCode,
-      revision,
-      checkoutForm.couponCode.trim() || undefined,
-    );
+    let calculation: CartCalculationResponse;
+    try {
+      calculation = await calculateCart(
+        runtimeConfig, session.accessToken, cartCode, revision, checkoutForm.couponCode.trim() || undefined,
+      );
+    } catch (failure) {
+      if (requestId === calculationRequest.current) {
+        setBackendCartCalculation(undefined);
+        setBackendPromotionDiscount(undefined);
+        setCalculationIssue(
+          failure instanceof CommerceRequestError && failure.status === 409 && failure.code === "ERR_PROMOTION_POLICY_NOT_ACTIVE"
+            ? "This store’s offers aren’t ready. Your items are still in your cart. Check your total again later."
+            : "Your order total could not be confirmed. Please try again.",
+        );
+      }
+      return undefined;
+    }
+    if (requestId !== calculationRequest.current) return undefined;
+    if ((calculation.cartCode ?? calculation.cart?.code) !== cartCode ||
+        !sameCartSelection(cart.currentEntries.current, calculation.entries)) {
+      setBackendCartCalculation(undefined);
+      setBackendPromotionDiscount(undefined);
+      setAccountCartDiffers(true);
+      setCalculationIssue("Your device and account show different items. Refresh your account cart and review it before paying.");
+      return undefined;
+    }
+    setAccountCartDiffers(false);
+    setCalculationIssue(undefined);
     setBackendCartRevision(
-      String(calculation.cart?.revision ?? calculation.revision ?? revision),
+      String(calculation.cartRevision ?? calculation.cart?.revision ?? revision),
     );
     setBackendCartCalculation(calculation);
     const calculatedDiscount = Number(
@@ -1865,7 +2018,7 @@ export function StorefrontPage() {
   };
 
   const refreshPromotionPreview = async (session = customerSession) => {
-    if (!session.accessToken || cart.entries.length === 0) {
+    if (!session.accessToken || cart.entries.length === 0 || displayedSubtotal === undefined) {
       setBackendPromotionDiscount(undefined);
       return;
     }
@@ -1873,7 +2026,7 @@ export function StorefrontPage() {
       const response = await previewPromotion(
         runtimeConfig,
         session.accessToken,
-        promotionPayload(backendCartCode),
+        promotionPayload(displayedSubtotal, backendCartCode),
       );
       const amount = Number(
         response.decisions?.[0]?.discountAmount ??
@@ -1903,20 +2056,41 @@ export function StorefrontPage() {
   }, [
     customerSession.accessToken,
     backendCartCode,
-    cart.subtotal,
+    displayedSubtotal,
     cart.entries.length,
     checkoutForm.couponCode,
   ]);
 
-  const checkoutValidation = () => {
-    return validateCheckoutSnapshot(checkoutForm, shippingMethodOptions);
-  };
+  const paymentScope = useMemo(() => Symbol(), [
+    runtimeConfig, customerSession.accessToken, backendCartCode, backendCartRevision, view,
+  ]);
+  const activePaymentAvailability = paymentAvailability?.scope === paymentScope ? paymentAvailability : undefined;
+  const paymentOptions = activePaymentAvailability?.methods ?? [];
+  const requiresPhysicalDelivery = activePaymentAvailability?.requiresPhysicalDelivery !== false;
+  const currentCheckoutStep = !requiresPhysicalDelivery && checkoutStep === "shipping" ? "payment" : checkoutStep;
+  const selectedPaymentOption = paymentOption(checkoutForm.paymentMethod, paymentOptions);
+  useEffect(() => {
+    if (view !== "checkout" || !customerSession.accessToken || !backendCartCode) return;
+    let current = true;
+    void listCheckoutPaymentMethods(runtimeConfig, customerSession.accessToken, backendCartCode)
+      .then((result) => {
+        const sameCart = result?.cartCode === backendCartCode &&
+          Number.isSafeInteger(result.cartRevision) && result.cartRevision >= 0 &&
+          String(result.cartRevision) === backendCartRevision;
+        if (current) setPaymentAvailability({
+          scope: paymentScope,
+          methods: sameCart ? normalizePaymentOptions(result.methods) : [],
+          requiresPhysicalDelivery: sameCart ? result.requiresPhysicalDelivery : undefined,
+        });
+      })
+      .catch(() => {
+        if (current) setPaymentAvailability({ scope: paymentScope, methods: [] });
+      });
+    return () => { current = false; };
+  }, [runtimeConfig, customerSession.accessToken, backendCartCode, backendCartRevision, view, paymentScope]);
 
-  const paymentProviderToken = () => {
-    return checkoutPaymentProviderToken(
-      checkoutForm.paymentMethod,
-      checkoutForm.cardLast4,
-    );
+  const checkoutValidation = () => {
+    return validateCheckoutSnapshot(checkoutForm, shippingMethodOptions, paymentOptions, requiresPhysicalDelivery);
   };
 
   const placeOrder = async () => {
@@ -1926,28 +2100,28 @@ export function StorefrontPage() {
       setError(validation.message);
       return;
     }
-    if (!customerSession.accessToken) {
+    if (!customerSession.accessToken || !backendCartCode || !selectedPaymentOption || !deliveryReady) {
       setCheckoutStep("customer");
-      setError("Sign in before placing a live order.");
+      setError("Sign in and sync your cart before placing an order.");
       return;
     }
+    const providerToken = checkoutPaymentProviderToken(selectedPaymentOption, checkoutForm.cardLast4);
+    const paymentLabel = maskedPaymentLabel(selectedPaymentOption, checkoutForm.cardLast4);
     setCheckoutBusy(true);
     setError(undefined);
     const nextOrderCode = orderCode();
-    const cartCode =
-      backendCartCode ??
-      `local-${cart.entries.map((entry) => entry.productCode).join("-") || "empty"}`;
+    const cartCode = backendCartCode;
     if (backendCartCode && customerSession.accessToken) {
-      try {
-        await refreshBackendCartCalculation(
-          backendCartCode,
-          backendCartRevision,
-          customerSession,
-        );
-      } catch {
-        setSyncStatus(
-          "Your order total could not be confirmed. Please try again.",
-        );
+      const confirmed = await refreshBackendCartCalculation(backendCartCode, backendCartRevision, customerSession);
+      if (!confirmed) {
+        setCheckoutBusy(false);
+        return;
+      }
+      const amount = formatQuotedAmount(confirmed.totalAmount ?? confirmed.totals?.total);
+      if (amount === undefined || amount !== backendTotalAmount || confirmed.currency !== runtimeConfig.currency) {
+        setCheckoutBusy(false);
+        setSyncStatus("Review the current order total before placing your order.");
+        return;
       }
     }
     try {
@@ -1961,23 +2135,24 @@ export function StorefrontPage() {
             orderCode: nextOrderCode,
             calculationCode: `calc-${cartCode}`,
             expectedCartRevision: backendCartRevision,
-            providerToken: paymentProviderToken(),
+            ...(providerToken !== undefined ? { providerToken } : {}),
             customer: {
               email: checkoutForm.email,
               firstName: checkoutForm.firstName,
               lastName: checkoutForm.lastName,
               phone: checkoutForm.phone,
             },
-            shippingAddress: {
+            ...(requiresPhysicalDelivery && selectedShippingOption?.requiresAddress ? { shippingAddress: {
               line1: checkoutForm.line1,
               line2: checkoutForm.line2,
               city: checkoutForm.city,
               region: checkoutForm.region,
               postalCode: checkoutForm.postalCode,
               country: checkoutForm.country,
-            },
-            shippingMethod: checkoutForm.shippingMethod,
+            } } : {}),
+            ...(requiresPhysicalDelivery ? { shippingMethod: checkoutForm.shippingMethod } : {}),
             paymentMethod: checkoutForm.paymentMethod,
+            ...(selectedPaymentOption.code === "CASH_ON_DELIVERY" ? { acceptTerms: true as const } : {}),
           },
           checkoutForm.couponCode.trim()
             ? { couponCode: checkoutForm.couponCode.trim() }
@@ -1986,13 +2161,20 @@ export function StorefrontPage() {
         checkoutIdempotencyKey,
       );
       setConfirmation(response);
-      setPaymentResult(paymentResultViewModel(response.status));
+      setConfirmedPaymentLabel(paymentLabel);
+      const placement = paymentResultViewModel(response.status);
+      setPaymentResult(placement);
       const liveOrderCode =
         response.orderCode ??
         response.code ??
         response.evidence?.orderCode ??
         nextOrderCode;
       setSelectedOrderCode(liveOrderCode);
+      if (placement.state !== "SUCCESS") {
+        setOrderDetail(undefined);
+        setView("payment-result");
+        return;
+      }
       cart.clear();
       backendCartCodeRef.current = undefined;
       saveCheckoutCouponCode("");
@@ -2015,13 +2197,18 @@ export function StorefrontPage() {
       setView("payment-result");
     } catch (nextError) {
       setOrderDetail(undefined);
-      const message =
-        nextError instanceof Error
-          ? nextError.message
-          : "Live checkout placement failed";
-      setPaymentResult(paymentResultViewModel("FAILED", message));
+      setConfirmation(undefined);
+      const ownerError = nextError instanceof CommerceRequestError ? nextError : undefined;
+      if (ownerError && ["ERR_DIGITAL_COUPON_DISCOUNT_SCOPE", "ERR_DIGITAL_COUPON_DISCOUNT_VALUE"].includes(ownerError.code ?? "")) {
+        setView("cart");
+        setError(ownerError.message);
+        return;
+      }
+      const result = checkoutPlacementError(ownerError?.status, ownerError?.code, ownerError?.message);
+      setSelectedOrderCode(nextOrderCode);
+      setPaymentResult(result);
       setView("payment-result");
-      setError(message);
+      setError(undefined);
     } finally {
       setCheckoutBusy(false);
     }
@@ -2067,15 +2254,9 @@ export function StorefrontPage() {
     productListingContent?.projectedProducts?.pageSize ?? 8,
   );
   const collections = homeContent.collections;
-  const selectedShippingOption = shippingOption(
-    checkoutForm.shippingMethod,
-    shippingMethodOptions,
-  );
-  const selectedPaymentOption = paymentOption(checkoutForm.paymentMethod);
-  const shippingAmount = shippingPrice(
-    checkoutForm.shippingMethod,
-    shippingMethodOptions,
-  );
+  const selectedShippingOption = requiresPhysicalDelivery ? shippingMethodOptions.find((method) =>
+    method.code === checkoutForm.shippingMethod && method.price === 0) : undefined;
+  const deliveryReady = !requiresPhysicalDelivery || Boolean(selectedShippingOption);
   const promotionDiscount =
     moneyAmount(
       backendCartCalculation?.discountAmount ??
@@ -2083,15 +2264,13 @@ export function StorefrontPage() {
     ) ??
     backendPromotionDiscount ??
     0;
-  const taxAmount = moneyAmount(backendCartCalculation?.taxAmount) ?? 0;
-  const backendTotalAmount = moneyAmount(
+  const taxAmount = formatQuotedAmount(backendCartCalculation?.taxAmount);
+  const displayedDiscount = formatQuotedAmount(backendCartCalculation?.discountAmount ?? backendCartCalculation?.decisions?.discount?.discountAmount) ?? promotionDiscount.toFixed(2);
+  const subtotalLabel = formatQuotedAmount(backendCartCalculation?.subtotal ?? backendCartCalculation?.totals?.subtotal) ?? displayedSubtotal?.toFixed(2);
+  const backendTotalAmount = formatQuotedAmount(
     backendCartCalculation?.totalAmount ??
       backendCartCalculation?.totals?.total,
   );
-  const totalAmount =
-    backendTotalAmount !== undefined
-      ? Math.max(0, backendTotalAmount + shippingAmount)
-      : Math.max(0, cart.subtotal - promotionDiscount + shippingAmount);
   const confirmedOrderCode =
     orderDetail?.order.code ??
     confirmation?.orderCode ??
@@ -2099,13 +2278,23 @@ export function StorefrontPage() {
     confirmation?.evidence?.orderCode;
   const confirmedStatus =
     orderDetail?.order.status ?? confirmation?.status ?? "PLACED";
-  const confirmedTotal = orderDetail?.order.totalAmount
-    ? Number(orderDetail.order.totalAmount)
-    : totalAmount;
+  const confirmedTotal = formatQuotedAmount(orderDetail?.order.totalAmount);
+  const orderShippingMethod = orderDetail?.order.shippingMethod;
   const reasonOptions = lifecycleReasonOptions[selectedLifecycleType];
   const lifecycleRecords = orderDetail?.lifecycle ?? [];
+  const appealCases = lifecycleRecords.filter(record =>
+    record.code && record.orderCode === orderDetail?.order?.code && record.requestType !== "APPEAL");
+  const selectedAppealCase = appealCases.find(record => record.code === lifecycleForm.appealReferenceCode);
+  const appealReasons = selectedAppealCase ? lifecycleReasonOptions.APPEAL.filter(reason =>
+    reason.startsWith(selectedAppealCase.requestType + "_") &&
+    (reason === "REFUND_DELAYED" || selectedAppealCase.status === "REJECTED")) : [];
+  const appealReady = hasAppealEvidence(lifecycleForm) && appealReasons.includes(lifecycleForm.reasonCode);
   const activeOrderCode =
     selectedOrderCode ?? confirmedOrderCode ?? orderHistory[0]?.code;
+  const lifecycleOrderCode =
+    customerSession.accessToken && orderDetail?.order.code === activeOrderCode
+      ? activeOrderCode
+      : undefined;
   const wishlistProducts = products.filter((product) =>
     wishlistProductCodes.includes(product.productCode),
   );
@@ -2356,6 +2545,7 @@ export function StorefrontPage() {
       session.accessToken,
       orderCodeToLoad,
     );
+    if (session.accessToken !== orderSession.current) return undefined;
     setOrderDetail(detail);
     setSelectedOrderCode(detail.order.code);
     return detail;
@@ -2375,13 +2565,23 @@ export function StorefrontPage() {
         runtimeConfig,
         session.accessToken,
       );
+      if (session.accessToken !== orderSession.current) return;
       setOrderHistory(orders);
-      const nextOrderCode = preferredOrderCode ?? orders[0]?.code;
-      if (nextOrderCode) await loadOrderDetail(nextOrderCode, session);
+      const nextOrderCode = orders.find(order => order.code === preferredOrderCode)?.code ?? orders[0]?.code;
+      if (nextOrderCode) {
+        await loadOrderDetail(nextOrderCode, session);
+      } else {
+        setSelectedOrderCode(undefined);
+        setOrderDetail(undefined);
+        setLifecyclePreview(undefined);
+        setLifecycleStatus(undefined);
+      }
+      if (session.accessToken !== orderSession.current) return;
       setOrderHistoryStatus(
         orders.length ? `${orders.length} order(s) loaded` : "No orders yet.",
       );
     } catch (nextError) {
+      if (session.accessToken !== orderSession.current) return;
       setOrderHistoryStatus(
         nextError instanceof Error
           ? nextError.message
@@ -2575,14 +2775,8 @@ export function StorefrontPage() {
   });
 
   const previewLifecycle = (requestType: (typeof lifecycleTypes)[number]) => {
-    const orderCodeForLifecycle = activeOrderCode ?? confirmedOrderCode;
-    if (!orderCodeForLifecycle) return;
-    if (!customerSession.accessToken) {
-      setLifecycleStatus(
-        `${requestType} local fallback preview captured for ${orderCodeForLifecycle}`,
-      );
-      return;
-    }
+    const orderCodeForLifecycle = lifecycleOrderCode;
+    if (!orderCodeForLifecycle || !customerSession.accessToken) return;
     setLifecycleStatus(`Previewing ${requestType} eligibility…`);
     void previewLifecycleRequest(
       runtimeConfig,
@@ -2601,20 +2795,14 @@ export function StorefrontPage() {
       })
       .catch(() =>
         setLifecycleStatus(
-          `${requestType} local fallback preview captured for ${orderCodeForLifecycle}`,
+          "We couldn’t check eligibility. Refresh your order and try the preview again.",
         ),
       );
   };
 
   const requestLifecycle = (requestType: (typeof lifecycleTypes)[number]) => {
-    const orderCodeForLifecycle = activeOrderCode ?? confirmedOrderCode;
-    if (!orderCodeForLifecycle) return;
-    if (!customerSession.accessToken) {
-      setLifecycleStatus(
-        `${requestType} local fallback request captured for ${orderCodeForLifecycle}`,
-      );
-      return;
-    }
+    const orderCodeForLifecycle = lifecycleOrderCode;
+    if (!orderCodeForLifecycle || !customerSession.accessToken) return;
     void submitLifecycleRequest(
       runtimeConfig,
       customerSession.accessToken,
@@ -2635,7 +2823,7 @@ export function StorefrontPage() {
       })
       .catch(() =>
         setLifecycleStatus(
-          `${requestType} local fallback request captured for ${orderCodeForLifecycle}`,
+          "We couldn’t confirm your request. Refresh your order history to check its status.",
         ),
       );
   };
@@ -2646,6 +2834,10 @@ export function StorefrontPage() {
   );
   const selectedColourCode = selectedSelection.colourCode;
   const selectedSizeCode = selectedSelection.sizeCode;
+  const selectedSaveChoice = selected && {
+    productCode: selected.productCode,
+    variantCode: selectedSelection.variantCode ?? selected.defaultVariantCode,
+  };
   const selectedColorOptions = productColorOptions(selected);
   const selectedSizeOptions = productSizeOptions(selected, selectedColourCode);
   const quickAddSelection = apparelSelectionForVariant(
@@ -3035,15 +3227,15 @@ export function StorefrontPage() {
             className="utility-preferences"
             aria-label="Storefront preferences"
           >
-            {headerContent.preferences.map((item) => (
-              <button
-                key={item.label}
-                onClick={() => openAction(item)}
-                type="button"
-              >
-                {item.label} <ChevronDown aria-hidden="true" size={16} />
-              </button>
-            ))}
+            {headerContent.preferences.map((item) =>
+              item.path || item.productCode || item.collectionCode ? (
+                <button key={item.label} onClick={() => openAction(item)} type="button">
+                  {item.label} <ChevronDown aria-hidden="true" size={16} />
+                </button>
+              ) : (
+                <span key={item.label}>{item.label}</span>
+              ),
+            )}
           </div>
         ) : null}
       </aside>
@@ -3362,6 +3554,12 @@ export function StorefrontPage() {
       {error ? <p role="alert">{error}</p> : null}
       {cmsStatus && view === "home" ? <p role="status">{cmsStatus}</p> : null}
       {listStatus ? <p role="status">{listStatus}</p> : null}
+      {customerSession.accessToken && savedForLater.message ? (
+        <p role="status">
+          {savedForLater.message}{" "}
+          {!savedForLater.ready && <button type="button" onClick={() => void savedForLater.reload()}>Reload saved items</button>}
+        </p>
+      ) : null}
       {wishlistProducts.length || compareProducts.length ? (
         <section
           className="list-summary"
@@ -3478,6 +3676,7 @@ export function StorefrontPage() {
                   <div className="sizes" aria-label={availableSizesLabel}>
                     {selectedSizeOptions.map((size) => (
                       <button
+                        aria-pressed={selectedSizeCode === size}
                         className={selectedSizeCode === size ? "" : "secondary"}
                         key={size}
                         onClick={() =>
@@ -3576,6 +3775,17 @@ export function StorefrontPage() {
                     ? removeFromCompareLabel
                     : compareLabel}
                 </button>
+                {customerSession.accessToken && selectedSaveChoice ? (
+                  <button
+                    className="secondary"
+                    type="button"
+                    disabled={!savedForLater.ready}
+                    aria-pressed={Boolean(savedForLater.find(selectedSaveChoice))}
+                    onClick={() => void savedForLater.toggle(selectedSaveChoice)}
+                  >
+                    {savedForLater.find(selectedSaveChoice) ? "Remove from saved items" : "Save for later"}
+                  </button>
+                ) : null}
               </div>
             </article>
           </div>
@@ -3650,28 +3860,31 @@ export function StorefrontPage() {
               <aside className="cart-summary">
                 <h3>Order summary</h3>
                 <p>
-                  Subtotal: {runtimeConfig.currency} {cart.subtotal.toFixed(2)}
+                  Subtotal: {subtotalLabel === undefined ? "Awaiting confirmed prices" : runtimeConfig.currency + " " + subtotalLabel}
                 </p>
                 {promotionDiscount > 0 ? (
                   <p>
                     Promotion discount: -{runtimeConfig.currency}{" "}
-                    {promotionDiscount.toFixed(2)}
+                    {displayedDiscount}
                   </p>
                 ) : (
                   <p className="muted">
                     Eligible offers will be applied at checkout.
                   </p>
                 )}
-                {taxAmount > 0 ? (
+                {taxAmount && taxAmount !== "0.00" ? (
                   <p>
                     Estimated tax: {runtimeConfig.currency}{" "}
-                    {taxAmount.toFixed(2)}
+                    {taxAmount}
                   </p>
                 ) : null}
                 {promotionStatus ? (
                   <p className="muted">{promotionStatus}</p>
                 ) : null}
                 <p>{syncStatus}</p>
+                {accountCartDiffers && (
+                  <button type="button" onClick={() => void reloadAccountCart()}>Refresh account cart</button>
+                )}
                 <button
                   onClick={() => {
                     void refreshBackendCartCalculation();
@@ -3687,6 +3900,20 @@ export function StorefrontPage() {
           ) : (
             <p>Your cart is empty.</p>
           )}
+          {customerSession.accessToken && savedForLater.entries.length > 0 ? (
+            <section aria-label="Saved for later">
+              <h3>Saved for later</h3>
+              <ul>{savedForLater.entries.map(entry => {
+                const product = [selected, ...products, ...homeProducts].find(item => item?.productCode === entry.productCode);
+                const choice = apparelSelectionForVariant(product, entry.variantCode);
+                const label = [product?.name ?? entry.productCode, choice.colourCode, choice.sizeCode].filter(Boolean).join(" · ");
+                return <li key={entry.code}>
+                  <button type="button" onClick={() => openProduct(entry.productCode, entry.variantCode)}>{label}</button>{" "}
+                  <button type="button" disabled={!savedForLater.ready} aria-label={`Remove ${label} from saved items`} onClick={() => void savedForLater.toggle(entry)}>Remove</button>
+                </li>;
+              })}</ul>
+            </section>
+          ) : null}
         </section>
       ) : view === "checkout" ? (
         <section className="checkout">
@@ -3707,10 +3934,10 @@ export function StorefrontPage() {
             </button>
           </div>
           <ol className="checkout-steps" aria-label="Checkout steps">
-            {(["customer", "shipping", "payment", "review"] as const).map(
+            {(["customer", "shipping", "payment", "review"] as const).filter(step => step !== "shipping" || requiresPhysicalDelivery).map(
               (step) => (
                 <li
-                  className={checkoutStep === step ? "active" : ""}
+                  className={currentCheckoutStep === step ? "active" : ""}
                   key={step}
                 >
                   <button onClick={() => setCheckoutStep(step)} type="button">
@@ -3725,7 +3952,7 @@ export function StorefrontPage() {
               className="checkout-card"
               onSubmit={(event) => event.preventDefault()}
             >
-              {checkoutStep === "customer" ? (
+              {currentCheckoutStep === "customer" ? (
                 <>
                   <h3>Customer details</h3>
                   <p className="muted">
@@ -3774,14 +4001,14 @@ export function StorefrontPage() {
                     />
                   </label>
                   <button
-                    onClick={() => setCheckoutStep("shipping")}
+                    onClick={() => setCheckoutStep(requiresPhysicalDelivery ? "shipping" : "payment")}
                     type="button"
                   >
-                    Continue to shipping
+                    {requiresPhysicalDelivery ? "Continue to shipping" : "Continue to payment"}
                   </button>
                 </>
               ) : null}
-              {checkoutStep === "shipping" ? (
+              {currentCheckoutStep === "shipping" ? (
                 <>
                   <h3>Shipping information</h3>
                   <label>
@@ -3850,6 +4077,7 @@ export function StorefrontPage() {
                   >
                     {shippingMethodOptions.map((option) => (
                       <button
+                        disabled={option.price !== 0}
                         className={
                           checkoutForm.shippingMethod === option.code
                             ? ""
@@ -3862,12 +4090,12 @@ export function StorefrontPage() {
                         type="button"
                       >
                         {option.label} · {option.currency}{" "}
-                        {option.price.toFixed(2)} · {option.promise}
+                        {option.price.toFixed(2)} · {option.promise}{option.price !== 0 ? " · Unavailable at checkout" : ""}
                       </button>
                     ))}
                   </div>
                   <button
-                    disabled={!shippingMethodOptions.length}
+                    disabled={!selectedShippingOption}
                     onClick={() => setCheckoutStep("payment")}
                     type="button"
                   >
@@ -3875,13 +4103,24 @@ export function StorefrontPage() {
                   </button>
                 </>
               ) : null}
-              {checkoutStep === "payment" ? (
+              {currentCheckoutStep === "payment" ? (
                 <>
                   <h3>Payment</h3>
-                  <p className="muted">
-                    Demo payment. No money will be charged. Use 4242 for
-                    success, 0002 for a decline, or 0000 to cancel.
-                  </p>
+                  {paymentOptions.length === 0 ? (
+                    <p className="muted" role="status">
+                      {!customerSession.accessToken || !backendCartCode
+                        ? "Sign in and sync your cart to see payment methods."
+                        : activePaymentAvailability
+                          ? "No payment methods are available for this cart."
+                          : "Checking available payment methods…"}
+                    </p>
+                  ) : null}
+                  {selectedPaymentOption?.collectionMode === "OFFLINE_CARD_TEST" ? (
+                    <p className="muted">
+                      Demo payment. No money will be charged. Use 4242 for
+                      success, 0002 for a decline, or 0000 to cancel.
+                    </p>
+                  ) : null}
                   <div
                     className="shipping-methods"
                     aria-label="Payment methods"
@@ -3903,30 +4142,34 @@ export function StorefrontPage() {
                       </button>
                     ))}
                   </div>
-                  <label>
-                    Name on card
-                    <input
-                      aria-label="Name on card"
-                      onChange={(event) =>
-                        updateCheckout("cardName", event.target.value)
-                      }
-                      value={checkoutForm.cardName}
-                    />
-                  </label>
-                  <label>
-                    Card ending
-                    <input
-                      aria-label="Card ending"
-                      maxLength={4}
-                      onChange={(event) =>
-                        updateCheckout(
-                          "cardLast4",
-                          event.target.value.replace(/\D/gu, "").slice(0, 4),
-                        )
-                      }
-                      value={checkoutForm.cardLast4}
-                    />
-                  </label>
+                  {selectedPaymentOption?.collectionMode === "OFFLINE_CARD_TEST" ? (
+                    <>
+                      <label>
+                        Name on card
+                        <input
+                          aria-label="Name on card"
+                          onChange={(event) =>
+                            updateCheckout("cardName", event.target.value)
+                          }
+                          value={checkoutForm.cardName}
+                        />
+                      </label>
+                      <label>
+                        Card ending
+                        <input
+                          aria-label="Card ending"
+                          maxLength={4}
+                          onChange={(event) =>
+                            updateCheckout(
+                              "cardLast4",
+                              event.target.value.replace(/\D/gu, "").slice(0, 4),
+                            )
+                          }
+                          value={checkoutForm.cardLast4}
+                        />
+                      </label>
+                    </>
+                  ) : null}
                   <label>
                     Coupon code
                     <input
@@ -3938,6 +4181,7 @@ export function StorefrontPage() {
                     />
                   </label>
                   <button
+                    disabled={!selectedPaymentOption}
                     onClick={() => {
                       void refreshBackendCartCalculation();
                       setCheckoutStep("review");
@@ -3948,30 +4192,29 @@ export function StorefrontPage() {
                   </button>
                 </>
               ) : null}
-              {checkoutStep === "review" ? (
+              {currentCheckoutStep === "review" ? (
                 <>
                   <h3>Review and place order</h3>
                   <p>
                     {checkoutForm.firstName} {checkoutForm.lastName} ·{" "}
                     {checkoutForm.email}
                   </p>
+                  {selectedShippingOption?.requiresAddress && (
+                    <p>{checkoutForm.line1}, {checkoutForm.city}, {checkoutForm.region} {checkoutForm.postalCode}</p>
+                  )}
                   <p>
-                    {checkoutForm.line1}, {checkoutForm.city},{" "}
-                    {checkoutForm.region} {checkoutForm.postalCode}
-                  </p>
-                  <p>
-                    Shipping: {selectedShippingOption.label} ·{" "}
-                    {selectedShippingOption.promise}
+                    {requiresPhysicalDelivery ? "Shipping: " + (selectedShippingOption?.label ?? "Choose an available delivery method") : "Digital delivery"}
                   </p>
                   <p>
                     Payment:{" "}
-                    {maskedPaymentLabel(
-                      checkoutForm.paymentMethod,
-                      checkoutForm.cardLast4,
-                    )}
+                    {maskedPaymentLabel(selectedPaymentOption, checkoutForm.cardLast4)}
                   </p>
+                  {selectedPaymentOption?.code === "CASH_ON_DELIVERY" && (
+                    <p id="checkout-delivery-terms">By placing this order, you agree to pay the order total on delivery.</p>
+                  )}
                   <button
-                    disabled={checkoutBusy || cart.entries.length === 0}
+                    disabled={checkoutBusy || cart.entries.length === 0 || !selectedPaymentOption || !deliveryReady || backendTotalAmount === undefined}
+                    aria-describedby={selectedPaymentOption?.code === "CASH_ON_DELIVERY" ? "checkout-delivery-terms" : undefined}
                     onClick={placeOrder}
                     type="button"
                   >
@@ -3988,31 +4231,40 @@ export function StorefrontPage() {
                 </p>
               ))}
               <p>{syncStatus}</p>
+              {calculationIssue && (
+                <div>
+                  <p role="status">{calculationIssue}</p>
+                  {accountCartDiffers ? (
+                    <button type="button" onClick={() => void reloadAccountCart()}>Refresh account cart</button>
+                  ) : (
+                    <button type="button" onClick={() => void refreshBackendCartCalculation()}>Check total again</button>
+                  )}
+                </div>
+              )}
               <p>
-                Shipping: {selectedShippingOption.label} ·{" "}
-                {runtimeConfig.currency} {shippingAmount.toFixed(2)}
+                {requiresPhysicalDelivery ? (selectedShippingOption ? "Shipping: " + selectedShippingOption.label + " · No delivery charge" : "Choose an available delivery method") : "Digital delivery"}
               </p>
-              <p className="muted">{selectedShippingOption.promise}</p>
-              <p>Payment: {selectedPaymentOption.label}</p>
+              <p className="muted">{selectedShippingOption?.promise}</p>
+              <p>Payment: {selectedPaymentOption?.label ?? "Choose a payment method"}</p>
               <p>
-                Subtotal: {runtimeConfig.currency} {cart.subtotal.toFixed(2)}
+                Subtotal: {subtotalLabel === undefined ? "Awaiting confirmed prices" : runtimeConfig.currency + " " + subtotalLabel}
               </p>
               {promotionDiscount > 0 ? (
                 <p>
                   Promotion: -{runtimeConfig.currency}{" "}
-                  {promotionDiscount.toFixed(2)}
+                  {displayedDiscount}
                 </p>
               ) : null}
-              {taxAmount > 0 ? (
+              {taxAmount && taxAmount !== "0.00" ? (
                 <p>
-                  Tax: {runtimeConfig.currency} {taxAmount.toFixed(2)}
+                  Tax: {runtimeConfig.currency} {taxAmount}
                 </p>
               ) : null}
-              {promotionStatus ? (
+              {promotionStatus && !calculationIssue ? (
                 <p className="muted">{promotionStatus}</p>
               ) : null}
               <p className="price">
-                Total: {runtimeConfig.currency} {totalAmount.toFixed(2)}
+                Total: {deliveryReady && backendTotalAmount !== undefined ? runtimeConfig.currency + " " + backendTotalAmount : "Awaiting confirmation"}
               </p>
             </aside>
           </div>
@@ -4035,9 +4287,9 @@ export function StorefrontPage() {
           {paymentResult.state === "PENDING" ? (
             <button
               onClick={() => {
-                setSelectedOrderCode(confirmedOrderCode);
+                const originalOrder = selectedOrderCode ?? confirmedOrderCode;
                 setView("orders");
-                void loadOrderHistory(customerSession, confirmedOrderCode);
+                void loadOrderHistory(customerSession, originalOrder);
               }}
               type="button"
             >
@@ -4065,26 +4317,16 @@ export function StorefrontPage() {
             <h3>Order {confirmedOrderCode}</h3>
             <p>Status: {confirmedStatus}</p>
             <p>Contact email: {checkoutForm.email}</p>
-            <p>
-              Shipping: {selectedShippingOption.label} ·{" "}
-              {selectedShippingOption.promise}
-            </p>
-            <p>
-              Ship to: {checkoutForm.line1}, {checkoutForm.city},{" "}
-              {checkoutForm.region} {checkoutForm.postalCode}
-            </p>
+            {orderShippingMethod && <p>Shipping: {orderShippingMethod}</p>}
             <p>
               Payment:{" "}
-              {maskedPaymentLabel(
-                checkoutForm.paymentMethod,
-                checkoutForm.cardLast4,
-              )}
+              {confirmedPaymentLabel ?? "Unavailable"}
             </p>
             <p>
               Total:{" "}
               {orderHistory.find((order) => order.code === activeOrderCode)
                 ?.currency ?? runtimeConfig.currency}{" "}
-              {confirmedTotal.toFixed(2)}
+              {confirmedTotal ?? "Awaiting order details"}
             </p>
             {orderDetail?.entries?.length ? (
               <p>Items in this order: {orderDetail.entries.length}</p>
@@ -4149,7 +4391,14 @@ export function StorefrontPage() {
               </button>
               <button
                 className="secondary"
-                onClick={() => requestLifecycle("APPEAL")}
+                onClick={() => {
+                  setSelectedOrderCode(confirmedOrderCode);
+                  setSelectedLifecycleType("APPEAL");
+                  setLifecycleForm(current => ({ ...current, reasonCode: "", appealReferenceCode: "", appealReason: "" }));
+                  setLifecyclePreview(undefined);
+                  setView("orders");
+                  void loadOrderHistory(customerSession, confirmedOrderCode);
+                }}
                 type="button"
               >
                 Appeal lifecycle decision
@@ -4275,7 +4524,7 @@ export function StorefrontPage() {
                 >
                   {order.code} · {order.status}
                   {order.totalAmount
-                    ? ` · ${order.currency ?? runtimeConfig.currency} ${Number(order.totalAmount).toFixed(2)}`
+                    ? ` · ${order.currency ?? runtimeConfig.currency} ${formatQuotedAmount(order.totalAmount) ?? "Awaiting order details"}`
                     : ""}
                 </button>
               ))}
@@ -4289,18 +4538,14 @@ export function StorefrontPage() {
                 Total:{" "}
                 {orderHistory.find((order) => order.code === activeOrderCode)
                   ?.currency ?? runtimeConfig.currency}{" "}
-                {confirmedTotal.toFixed(2)}
+                {confirmedTotal ?? "Awaiting order details"}
               </p>
-              <p>
-                Shipping: {selectedShippingOption.label} ·{" "}
-                {selectedShippingOption.promise}
-              </p>
+              {orderShippingMethod && <p>Shipping: {orderShippingMethod}</p>}
               <p>
                 Payment:{" "}
-                {maskedPaymentLabel(
-                  checkoutForm.paymentMethod,
-                  checkoutForm.cardLast4,
-                )}
+                {typeof orderDetail?.order.evidence?.paymentMethod === "string"
+                  ? orderDetail.order.evidence.paymentMethod
+                  : "Unavailable"}
               </p>
               <p>
                 Cart:{" "}
@@ -4358,6 +4603,8 @@ export function StorefrontPage() {
               ) : null}
             </article>
           ) : null}
+          {lifecycleOrderCode && (
+          <>
           <form
             className="checkout-card"
             onSubmit={(event) => event.preventDefault()}
@@ -4378,7 +4625,8 @@ export function StorefrontPage() {
                     setSelectedLifecycleType(requestType);
                     setLifecycleForm((current) => ({
                       ...current,
-                      reasonCode: lifecycleReasonOptions[requestType][0],
+                      reasonCode: requestType === "APPEAL" ? "" : lifecycleReasonOptions[requestType][0],
+                      ...(requestType === "APPEAL" ? { appealReferenceCode: "", appealReason: "" } : {}),
                     }));
                   }}
                   type="button"
@@ -4402,7 +4650,8 @@ export function StorefrontPage() {
                 }
                 value={lifecycleForm.reasonCode}
               >
-                {reasonOptions.map((reasonCode) => (
+                  {selectedLifecycleType === "APPEAL" && <option value="">Choose a reason to submit an appeal</option>}
+                  {(selectedLifecycleType === "APPEAL" ? appealReasons : reasonOptions).map((reasonCode) => (
                   <option key={reasonCode} value={reasonCode}>
                     {reasonCode}
                   </option>
@@ -4463,18 +4712,23 @@ export function StorefrontPage() {
             {selectedLifecycleType === "APPEAL" ? (
               <>
                 <label>
-                  Appeal reference code
-                  <input
-                    aria-label="Appeal reference code"
-                    onChange={(event) =>
-                      setLifecycleForm((current) => ({
-                        ...current,
-                        appealReferenceCode: event.target.value,
-                      }))
-                    }
-                    placeholder="Rejected request or refund reference"
-                    value={lifecycleForm.appealReferenceCode}
-                  />
+                  Request to review
+                  <select
+                    aria-label="Request to review"
+                    onChange={event => {
+                      const value = event.target.value;
+                      setLifecycleForm(current => ({ ...current, appealReferenceCode: value, appealReason: "", reasonCode: "" }));
+                      setLifecyclePreview(undefined);
+                    }}
+                    value={selectedAppealCase ? lifecycleForm.appealReferenceCode : ""}
+                  >
+                    <option value="">Choose an order request</option>
+                    {appealCases.map(record => (
+                      <option key={record.code} value={record.code}>
+                        {record.requestType} · {record.status} · {record.code}
+                      </option>
+                    ))}
+                  </select>
                 </label>
                 <label>
                   Appeal reason
@@ -4599,6 +4853,7 @@ export function StorefrontPage() {
           <div className="quick-view-actions">
             <button
               className="secondary"
+              disabled={selectedLifecycleType === "APPEAL" && !selectedAppealCase}
               onClick={() => previewLifecycle(selectedLifecycleType)}
               type="button"
             >
@@ -4606,12 +4861,15 @@ export function StorefrontPage() {
             </button>
             <button
               className="secondary"
+              disabled={selectedLifecycleType === "APPEAL" && !appealReady}
               onClick={() => requestLifecycle(selectedLifecycleType)}
               type="button"
             >
               Submit {selectedLifecycleType}
             </button>
           </div>
+          </>
+          )}
           {lifecycleStatus ? <p role="status">{lifecycleStatus}</p> : null}
         </section>
       ) : view === "home" ? (

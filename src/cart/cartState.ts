@@ -15,6 +15,21 @@ export const cartEntryKey = (
 ) =>
   `${encodeURIComponent(entry.productCode)}:${encodeURIComponent(entry.variantCode ?? "")}`;
 
+/** Checks that the signed calculation priced the same products, variants and quantities shown to the shopper. */
+export function sameCartSelection(
+  local: readonly LocalCartEntry[],
+  remote: readonly { productCode: string; variantCode?: string; quantity: string | number }[],
+): boolean {
+  if (!Array.isArray(remote) || local.length !== remote.length) return false;
+  const quantities = new Map(local.map(entry => [cartEntryKey(entry), entry.quantity]));
+  if (quantities.size !== local.length) return false;
+  return remote.every(entry => {
+    if (!entry || typeof entry.productCode !== "string") return false;
+    const key = cartEntryKey(entry);
+    return quantities.get(key) === Number(entry.quantity) && quantities.delete(key);
+  });
+}
+
 function restoreEntries(storageKey?: string): readonly LocalCartEntry[] {
   if (!storageKey || typeof window === "undefined") return [];
   try {
@@ -38,17 +53,19 @@ function restoreEntries(storageKey?: string): readonly LocalCartEntry[] {
   }
 }
 
-export function useLocalCart(storageKey?: string) {
+export function useLocalCart(storageKey?: string, ownsStorage: () => boolean = () => true) {
   const [entries, setEntries] = useState<readonly LocalCartEntry[]>(() =>
     restoreEntries(storageKey),
   );
   const currentEntries = useRef(entries);
-  const replace = (next: readonly LocalCartEntry[]) => {
+  const persistEdit = useRef(true);
+  const replace = (next: readonly LocalCartEntry[], persist = ownsStorage()) => {
+    persistEdit.current = persist;
     currentEntries.current = next;
     setEntries(next);
   };
   useEffect(() => {
-    if (!storageKey) return;
+    if (!storageKey || !persistEdit.current) return;
     try {
       window.localStorage.setItem(storageKey, JSON.stringify(entries));
     } catch {
@@ -75,6 +92,7 @@ export function useLocalCart(storageKey?: string) {
         .length === 1);
   return {
     entries,
+    currentEntries,
     quantity,
     subtotal,
     replace,
@@ -94,11 +112,7 @@ export function useLocalCart(storageKey?: string) {
         ? [option.colourCode ?? option.colorCode, option.sizeCode]
             .filter(Boolean)
             .join(" · ")
-        : product.electronics?.specifications?.storage
-          ? String(product.electronics.specifications.storage)
-          : product.telco?.planType
-            ? product.telco.planType.toLowerCase()
-            : undefined;
+        : undefined;
       const current = currentEntries.current;
       const existing = current.find((entry) => cartEntryKey(entry) === key);
       const nextQuantity = Math.min(
@@ -139,8 +153,8 @@ export function useLocalCart(storageKey?: string) {
             ),
       );
     },
-    clear() {
-      replace([]);
+    clear(persist = ownsStorage()) {
+      replace([], persist);
     },
   };
 }

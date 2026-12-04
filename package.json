@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "test": "vitest run",
-    "test:commerce": "vitest run --run src/api/commerceClient.test.ts src/api/engagementClient.test.ts src/cart/cartState.test.tsx src/checkout/checkoutValidation.test.ts src/checkout/paymentResult.test.ts src/media/productVisual.test.ts src/order/orderLifecycle.test.ts test/content/frontendContentOwnershipContract.test.ts test/agoraJourneyContract.test.tsx",
+    "test:commerce": "vitest run --run src/api/commerceClient.test.ts src/api/engagementClient.test.ts src/cart/cartState.test.tsx src/cart/useSavedForLater.test.tsx src/checkout/checkoutValidation.test.ts src/checkout/paymentResult.test.ts src/media/productVisual.test.ts src/order/orderLifecycle.test.ts test/content/frontendContentOwnershipContract.test.ts test/agoraJourneyContract.test.tsx",
     "test:domain": "vitest run --run src/rendering/rendererRegistry.test.tsx test/kickoffRendererMappingContract.test.ts",
     "typecheck": "tsc -b",
     "verify": "npm run typecheck && npm run test:commerce && npm run test:domain && npm run build"

@@ -5,7 +5,7 @@ export interface AgoraRuntimeConfig {
   readonly axisBaseUrl?: string;
   readonly profileBaseUrl: string;
   readonly commerceBaseUrl: string;
-  readonly engagementBaseUrl: string;
+  readonly engagementBaseUrl?: string;
   readonly enterpriseCode: string;
   readonly tenantCode: string;
   readonly siteCode: string;
@@ -41,9 +41,7 @@ export const runtimeConfig: AgoraRuntimeConfig = Object.freeze({
     import.meta.env.VITE_STOREFRONT_PROFILE_BASE_URL ?? "http://localhost:4300",
   commerceBaseUrl:
     import.meta.env.VITE_STOREFRONT_COMMERCE_BASE_URL ?? localStorefrontOrigin,
-  engagementBaseUrl:
-    import.meta.env.VITE_STOREFRONT_ENGAGEMENT_BASE_URL ??
-    "http://localhost:4340",
+  engagementBaseUrl: import.meta.env.VITE_STOREFRONT_ENGAGEMENT_BASE_URL || undefined,
   enterpriseCode: import.meta.env.VITE_STOREFRONT_ENTERPRISE_CODE ?? "default",
   tenantCode: import.meta.env.VITE_STOREFRONT_TENANT_CODE ?? "default",
   siteCode: import.meta.env.VITE_STOREFRONT_SITE_CODE ?? "agoraApparelSite",

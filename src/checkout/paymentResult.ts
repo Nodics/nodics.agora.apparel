@@ -9,15 +9,7 @@ export interface PaymentResultViewModel {
 
 export function paymentResultViewModel(status?: string, errorMessage?: string): PaymentResultViewModel {
   const normalized = String(status ?? '').toUpperCase();
-  if (normalized.includes('PENDING') || normalized.includes('REVIEW')) {
-    return {
-      state: 'PENDING',
-      title: 'Payment is pending',
-      message: 'Your order is waiting for payment confirmation or provider reconciliation.',
-      retryAvailable: false,
-    };
-  }
-  if (normalized.includes('FAIL') || normalized.includes('DECLIN') || errorMessage) {
+  if (['FAILED', 'DECLINED', 'CANCELLED'].includes(normalized) || errorMessage) {
     return {
       state: 'FAILURE',
       title: 'Payment could not be completed',
@@ -25,10 +17,28 @@ export function paymentResultViewModel(status?: string, errorMessage?: string): 
       retryAvailable: true,
     };
   }
+  if (normalized === 'COMPLETED' || normalized === 'PLACED') {
+    return {
+      state: 'SUCCESS',
+      title: 'Payment confirmed',
+      message: 'Payment authorization completed and the order can continue.',
+      retryAvailable: false,
+    };
+  }
   return {
-    state: 'SUCCESS',
-    title: 'Payment confirmed',
-    message: 'Payment authorization completed and the order can continue.',
+    state: 'PENDING',
+    title: 'Order status is being checked',
+    message: 'Check your original order for the confirmed outcome before trying another payment.',
     retryAvailable: false,
   };
+}
+
+/** A lost placement reply can follow a successful charge. Keep the shopper on original-order readback. */
+export function checkoutPlacementError(status?: number, code?: string, message?: string): PaymentResultViewModel {
+  if (status === undefined || status >= 500 || status === 408 ||
+      code === 'ERR_CHECKOUT_PAYMENT_UNCONFIRMED' || code === 'ERR_CHECKOUT_PAYMENT_CAPTURE_UNCONFIRMED' ||
+      code === 'ERR_CHECKOUT_COMPENSATION_REQUIRED' || code === 'ERR_CHECKOUT_COMPENSATION_UNCONFIRMED') {
+    return paymentResultViewModel();
+  }
+  return paymentResultViewModel('FAILED', message);
 }

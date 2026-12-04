@@ -54,23 +54,6 @@ export interface ProductCard {
       readonly fitCode?: string;
     }[];
   };
-  readonly electronics?: {
-    readonly modelNumber?: string;
-    readonly specifications?: Readonly<Record<string, unknown>>;
-    readonly warranty?: {
-      readonly duration?: number;
-      readonly durationUnit?: string;
-    };
-  };
-  readonly telco?: {
-    readonly planType?: "PREPAID" | "POSTPAID";
-    readonly allowances?: readonly {
-      readonly type?: string;
-      readonly amount?: string;
-      readonly unit?: string;
-    }[];
-    readonly simTypes?: readonly string[];
-  };
 }
 
 export interface ProductDetail extends ProductCard {
@@ -114,6 +97,8 @@ export interface CartResponse {
 }
 
 export interface CartCalculationResponse extends CartResponse {
+  readonly cartCode?: string;
+  readonly cartRevision?: string | number;
   readonly revision?: string | number;
   readonly subtotal?: string;
   readonly discountAmount?: string;
@@ -248,20 +233,27 @@ export interface OrderLifecycleResponse {
   readonly evidence?: Readonly<Record<string, unknown>>;
 }
 
+export interface CheckoutPaymentMethodsResponse {
+  readonly cartCode: string;
+  readonly cartRevision: number;
+  readonly methods: unknown;
+  readonly requiresPhysicalDelivery?: boolean;
+}
+
 export interface CheckoutPlacementRequest {
   readonly cartCode: string;
   readonly orderCode: string;
   readonly expectedCartRevision?: string;
   readonly calculationCode?: string;
   readonly couponCode?: string;
-  readonly providerToken: string;
+  readonly providerToken?: string;
   readonly customer: {
     readonly email: string;
     readonly firstName: string;
     readonly lastName: string;
     readonly phone?: string;
   };
-  readonly shippingAddress: {
+  readonly shippingAddress?: {
     readonly line1: string;
     readonly line2?: string;
     readonly city: string;
@@ -269,8 +261,9 @@ export interface CheckoutPlacementRequest {
     readonly postalCode: string;
     readonly country: string;
   };
-  readonly shippingMethod: string;
+  readonly shippingMethod?: string;
   readonly paymentMethod: string;
+  readonly acceptTerms?: true;
 }
 
 export interface CheckoutPlacementResponse {
@@ -285,6 +278,7 @@ export interface CheckoutPlacementResponse {
 }
 
 export interface CustomerOrderSummary {
+  readonly shippingMethod?: string;
   readonly code: string;
   readonly cartCode?: string;
   readonly status: string;
@@ -335,7 +329,14 @@ export interface DigitalRevealResponse {
   readonly reasonCode?: string;
 }
 
+export class CommerceRequestError extends Error {
+  constructor(readonly status: number, readonly code: string | undefined, message: string) {
+    super(message);
+  }
+}
+
 interface Envelope<T> {
+  readonly code?: string;
   readonly data?: T;
   readonly result?: T;
   readonly message?: string;
@@ -399,7 +400,7 @@ async function request<T>(
         body.message ??
         body.errors?.[0]?.message ??
         `Agora commerce request failed: ${response.status}`;
-      throw new Error(message);
+      throw new CommerceRequestError(response.status, body.code, message);
     }
     return envelopeData(body);
   } finally {
@@ -453,8 +454,8 @@ export function getProduct(config: AgoraRuntimeConfig, productCode: string) {
   );
 }
 
-export function createCart(config: AgoraRuntimeConfig, accessToken: string) {
-  return request<CartResponse>(config, "/nodics/cart/v0/carts", {
+export async function createCart(config: AgoraRuntimeConfig, accessToken: string) {
+  const opened = await request<CartResponse>(config, "/nodics/cart/v0/carts", {
     method: "POST",
     headers: { authorization: `Bearer ${accessToken}` },
     body: JSON.stringify({
@@ -464,6 +465,10 @@ export function createCart(config: AgoraRuntimeConfig, accessToken: string) {
       currency: config.currency,
     }),
   });
+  if (opened?.cart?.status !== "ACTIVE" || !opened.cart.code) {
+    throw new Error("Your basket could not be opened. Try again before adding items.");
+  }
+  return opened;
 }
 
 export function readCart(
@@ -478,6 +483,16 @@ export function readCart(
   );
 }
 
+/** Reuses the same signed command and payload when a network interruption hides its acknowledgement. */
+async function basketCommand<T>(config: AgoraRuntimeConfig, path: string, options: RequestInit) {
+  try {
+    return await request<T>(config, path, options);
+  } catch (error) {
+    if (!(error instanceof TypeError || error instanceof DOMException && ["AbortError", "NetworkError"].includes(error.name))) throw error;
+    return request<T>(config, path, options);
+  }
+}
+
 export function addCartEntry(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -488,14 +503,15 @@ export function addCartEntry(
     readonly sku?: string;
     readonly quantity: string;
   },
+  expectedRevision?: string,
 ) {
-  return request<CartResponse>(
+  return basketCommand<CartResponse>(
     config,
     `/nodics/cart/v0/carts/${encodeURIComponent(cartCode)}/entries`,
     {
       method: "POST",
-      headers: { authorization: `Bearer ${accessToken}` },
-      body: JSON.stringify(entry),
+      headers: { authorization: `Bearer ${accessToken}`, "idempotency-key": crypto.randomUUID() },
+      body: JSON.stringify({ ...entry, expectedRevision }),
     },
   );
 }
@@ -506,14 +522,15 @@ export function updateCartEntry(
   cartCode: string,
   entryCode: string,
   quantity: string,
+  expectedRevision?: string,
 ) {
-  return request<CartResponse>(
+  return basketCommand<CartResponse>(
     config,
     `/nodics/cart/v0/carts/${encodeURIComponent(cartCode)}/entries/${encodeURIComponent(entryCode)}`,
     {
       method: "PATCH",
-      headers: { authorization: `Bearer ${accessToken}` },
-      body: JSON.stringify({ quantity }),
+      headers: { authorization: `Bearer ${accessToken}`, "idempotency-key": crypto.randomUUID() },
+      body: JSON.stringify({ quantity, expectedRevision }),
     },
   );
 }
@@ -523,13 +540,15 @@ export function removeCartEntry(
   accessToken: string,
   cartCode: string,
   entryCode: string,
+  expectedRevision?: string,
 ) {
-  return request<CartResponse>(
+  return basketCommand<CartResponse>(
     config,
     `/nodics/cart/v0/carts/${encodeURIComponent(cartCode)}/entries/${encodeURIComponent(entryCode)}`,
     {
       method: "DELETE",
-      headers: { authorization: `Bearer ${accessToken}` },
+      ...(expectedRevision === undefined ? {} : { body: JSON.stringify({ expectedRevision }) }),
+      headers: { authorization: `Bearer ${accessToken}`, "idempotency-key": crypto.randomUUID() },
     },
   );
 }
@@ -623,7 +642,7 @@ export function previewPromotion(
     {
       method: "POST",
       headers: { authorization: `Bearer ${accessToken}` },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, storeCode: config.storeCode }),
     },
   );
 }
@@ -646,7 +665,7 @@ export function applyPromotion(
     {
       method: "POST",
       headers: { authorization: `Bearer ${accessToken}` },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, storeCode: config.storeCode }),
     },
   );
 }
@@ -665,13 +684,25 @@ export function listReturnMethods(config: AgoraRuntimeConfig) {
   );
 }
 
+export function listCheckoutPaymentMethods(
+  config: AgoraRuntimeConfig,
+  accessToken: string,
+  cartCode: string,
+) {
+  return request<CheckoutPaymentMethodsResponse>(
+    config,
+    `/nodics/checkoutCore/v0/checkouts/carts/${encodeURIComponent(cartCode)}/payment-methods`,
+    { headers: { authorization: `Bearer ${accessToken}` } },
+  );
+}
+
 export function placeCheckout(
   config: AgoraRuntimeConfig,
   accessToken: string,
   payload: CheckoutPlacementRequest,
   idempotencyKey: string,
 ) {
-  return request<CheckoutPlacementResponse>(
+  return basketCommand<CheckoutPlacementResponse>(
     config,
     "/nodics/checkoutCore/v0/checkouts/place",
     {
@@ -739,7 +770,8 @@ export function previewOrderLifecycleRequest(
   config: AgoraRuntimeConfig,
   accessToken: string,
   orderCode: string,
-  payload: OrderLifecyclePayload,
+  payload: Omit<OrderLifecyclePayload, "code" | "reasonCode"> &
+    Partial<Pick<OrderLifecyclePayload, "code" | "reasonCode">>,
 ) {
   return request<OrderLifecycleResponse>(
     config,

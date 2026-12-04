@@ -10,7 +10,6 @@ UI package and not a backend module.
 - Owns the renderer contract required by this reusable storefront template.
 - Consumes apparel content, product, price, inventory, media, and publishing
   data from Kickoff/Online backend APIs.
-- Must not carry Electronics or Telco renderer implementations.
 - Must not own Commerce, WCMS, Discovery, Profile, Payment, Fulfillment, Media,
   Process, persistence, tenant policy, or business rules.
 
@@ -23,6 +22,14 @@ payment result -> order confirmation/history -> lifecycle request surfaces
 
 Page sections, components, media and product data must be content/API driven.
 Local fallback data is allowed only for safe development and tests.
+
+The storefront header displays the language and currency supplied by the published CMS header. A preference with a configured destination opens that destination. The original Sample labels display English and USD.
+
+## Review API endpoint
+
+On product detail, Agora reads the Engagement API URL from BackOffice’s public
+bootstrap at the configured Profile base URL. The reviews use the module path
+and address advertised by the selected runtime. Deployments can set `VITE_STOREFRONT_ENGAGEMENT_BASE_URL` to an HTTP(S) origin or a full Engagement module URL.
 
 ## Verification
 
@@ -49,5 +56,5 @@ are tested locally in `test/agoraJourneyContract.test.tsx`. See
 Keep frontend setup, renderer and test guidance in this README or the existing
 Docker/test READMEs; do not create a separate frontend `docs/` tree.
 Detailed domain and customer business guides remain backend-owned. See
-[the Agora guide](../../nodics.ai/nodics.docs/docs/pages/accelerators/agora-industry-templates.md)
+[the Agora guide](../../nodics.ai/nodics.docs/data/docs-v001/records/documentation/nodicsDocumentationRelease004ComponentData.js#L22)
 and [the apparel reference backend](../../nodics.kickoff/modules/agora.apparel/README.md).

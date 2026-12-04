@@ -25,6 +25,8 @@ describe('product media projection', () => {
 
     expect(productImageUrl(product, 'http://localhost:4314')).toBe('http://127.0.0.1:4314/nodics/media/v0/content/agora-owned-product-linen-wrap-dress-primary');
     expect(productGalleryUrls(product, 'http://localhost:4314')).toEqual(['http://127.0.0.1:4314/nodics/media/v0/content/agora-owned-product-linen-wrap-dress-primary']);
+    const primary = productImageUrl(product, 'http://localhost:4314');
+    expect(productHoverImageUrl(product, primary, 'http://localhost:4314')).toBeUndefined();
   });
 
   it('can resolve a declared media code when a backend descriptor has not expanded it yet', () => {

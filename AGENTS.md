@@ -15,7 +15,6 @@ inside this app so the repository remains self-contained.
 - Template renderer contracts required at runtime belong in this repository.
 - Backend business logic belongs in `nodics.ai`.
 - Apparel reference data belongs in the `agora.apparel` Kickoff module.
-- Do not add Electronics or Telco renderer files to this app.
 - Do not commit generated output, media caches, logs, database files, or local
   runtime artifacts.
 

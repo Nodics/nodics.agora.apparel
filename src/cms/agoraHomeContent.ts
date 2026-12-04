@@ -293,8 +293,6 @@ export const EMPTY_AGORA_HOME_CONTENT: AgoraHomeContent = Object.freeze({
   heroSlides: Object.freeze([]),
   storefrontLabels: Object.freeze({}),
   serviceMessages: Object.freeze([]),
-  collectionIndex: Object.freeze({}),
-  productListing: Object.freeze({}),
   collections: Object.freeze([]),
   topPicks: Object.freeze({}),
   promotions: Object.freeze([]),
@@ -451,6 +449,15 @@ function headerNavigationItem(value: unknown): AgoraHeaderNavigationItem | undef
 function headerAction(value: unknown): AgoraLinkAction | undefined {
   const item = action(value);
   if (!item || (!item.collectionCode && !item.productCode && !item.path)) return undefined;
+  return item;
+}
+
+function headerPreference(value: unknown): AgoraLinkAction | undefined {
+  const item = action(value);
+  if (item && !item.collectionCode && !item.productCode && (item.path === '#currency' || item.path === '#language')) {
+    // These published fragments describe the current settings and have no selector to open.
+    return Object.freeze({ label: item.label });
+  }
   return item;
 }
 
@@ -640,7 +647,7 @@ export function agoraHomeContent(page: CmsResolvedPageContract | undefined, conf
       accountPreviewEnabled: Boolean(header) && header?.properties.accountPreviewEnabled !== false,
       wishlistPreviewEnabled: Boolean(header) && header?.properties.wishlistPreviewEnabled === true,
       utilityLinks: Object.freeze(records(header?.properties.utilityLinks).map(headerAction).filter((item): item is AgoraLinkAction => Boolean(item))),
-      preferences: Object.freeze(records(header?.properties.preferences).map(headerAction).filter((item): item is AgoraLinkAction => Boolean(item))),
+      preferences: Object.freeze(records(header?.properties.preferences).map(headerPreference).filter((item): item is AgoraLinkAction => Boolean(item))),
       navigation: Object.freeze(records(header?.properties.navigationItems).map(headerNavigationItem).filter((item): item is AgoraHeaderNavigationItem => Boolean(item))),
       megaMenus: megaMenus(config, header),
     }),

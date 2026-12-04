@@ -8,6 +8,7 @@ import {
   commerceUrl,
   createCart,
   getProduct,
+  listCheckoutPaymentMethods,
   listCustomerOrders,
   listDigitalEntitlements,
   listProducts,
@@ -63,6 +64,18 @@ describe("commerceClient", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it("reads payment methods with the scoped buyer token and an encoded cart path", async () => {
+    const result = { cartCode: "cart:1", cartRevision: 12, methods: [] };
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: result }));
+
+    await expect(listCheckoutPaymentMethods(config, "buyer-token", "cart:1")).resolves.toEqual(result);
+    const { target, options } = lastRequest();
+    expect(target).toBe("http://localhost:4350/nodics/checkoutCore/v0/checkouts/carts/cart%3A1/payment-methods");
+    expect(new Headers(options.headers).get("authorization")).toBe("Bearer buyer-token");
+    expect(options.body).toBeUndefined();
+    expect(options.method ?? "GET").toBe("GET");
   });
 
   it("defaults Agora runtime to the local storefront proxy rather than direct cross-origin Commerce", () => {
@@ -140,6 +153,14 @@ describe("commerceClient", () => {
     );
   });
 
+  it("refuses a retired basket returned as a new shopping cart", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({
+      data: { cart: { code: "previous-order-cart", status: "PLACED", revision: 1 }, entries: [] },
+    }));
+    await expect(createCart(config, "customer-token")).rejects.toThrow("Your basket could not be opened");
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+  });
+
   it("creates and updates customer carts with bearer customer context", async () => {
     vi.mocked(fetch)
       .mockResolvedValueOnce(
@@ -205,6 +226,23 @@ describe("commerceClient", () => {
     expect(JSON.parse(String(lastRequest().options.body))).toMatchObject({
       expectedRevision: "2",
     });
+  });
+
+  it("retries an interrupted basket edit with its original key, payload and reviewed revision", async () => {
+    vi.mocked(fetch).mockRejectedValueOnce(new TypeError("connection interrupted")).mockResolvedValueOnce(jsonResponse({
+      data: { cart: { code: "cart-1", revision: 2, status: "ACTIVE" }, entries: [] },
+    }));
+    const first = vi.mocked(fetch).mock.calls.length;
+    await addCartEntry(config, "customer-token", "cart-1", { productCode: "p", sku: "sku", quantity: "1" }, "1");
+    const [a, b] = vi.mocked(fetch).mock.calls.slice(first);
+    expect(String(a[0])).toBe(String(b[0]));
+    expect(a[1]?.body).toBe(b[1]?.body);
+    expect(new Headers(a[1]?.headers).get("idempotency-key")).toBeTruthy();
+    expect(new Headers(a[1]?.headers).get("idempotency-key")).toBe(new Headers(b[1]?.headers).get("idempotency-key"));
+    expect(JSON.parse(String(a[1]?.body)).expectedRevision).toBe("1");
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ code: "ERR_CART_WRITE_CONFLICT" }, { status: 409 }));
+    await expect(addCartEntry(config, "customer-token", "cart-1", { productCode: "p", sku: "sku", quantity: "2" }, "1")).rejects.toThrow();
+    expect(vi.mocked(fetch).mock.calls.length).toBe(first + 3);
   });
 
   it("reads and mutates customer wishlist and compare lists with bearer customer context", async () => {
@@ -330,6 +368,8 @@ describe("commerceClient", () => {
       authorization: "Bearer customer-token",
     });
 
+    expect(JSON.parse(String(lastRequest().options.body)).storeCode).toBe(config.storeCode);
+
     await applyPromotion(config, "customer-token", {
       cartCode: "cart-1",
       subtotal: "129.00",
@@ -341,13 +381,15 @@ describe("commerceClient", () => {
       "http://localhost:4350/nodics/promotion/v0/promotions/apply",
     );
     expect(JSON.parse(String(lastRequest().options.body))).toMatchObject({
+      storeCode: config.storeCode,
       idempotencyKey: "promo-idem-1",
       subtotal: "129.00",
     });
   });
 
   it("places checkout with idempotency and customer-safe payment token payload", async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(
+    const start = vi.mocked(fetch).mock.calls.length;
+    vi.mocked(fetch).mockRejectedValueOnce(new TypeError("response interrupted")).mockResolvedValueOnce(
       jsonResponse({ data: { orderCode: "order-1", status: "PLACED" } }),
     );
     const payload: CheckoutPlacementRequest = {
@@ -379,6 +421,10 @@ describe("commerceClient", () => {
     );
 
     expect(response.orderCode).toBe("order-1");
+    const attempts = vi.mocked(fetch).mock.calls.slice(start);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0][1]?.body).toEqual(attempts[1][1]?.body);
+    expect(new Headers(attempts[0][1]?.headers).get("idempotency-key")).toEqual("checkout-idem-1");
     expect(lastRequest().target).toBe(
       "http://localhost:4350/nodics/checkoutCore/v0/checkouts/place",
     );

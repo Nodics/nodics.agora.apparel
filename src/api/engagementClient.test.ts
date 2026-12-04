@@ -9,7 +9,6 @@ const config: AgoraRuntimeConfig = {
   profileBaseUrl: "http://localhost:4300",
   commerceBaseUrl: "http://localhost:4350",
   currency: "USD",
-  engagementBaseUrl: "http://localhost:4340",
   enterpriseCode: "default",
   tenantCode: "default",
   siteCode: "agora",
@@ -29,10 +28,10 @@ function jsonResponse(body: unknown, init?: ResponseInit) {
   });
 }
 
-function lastRequest() {
-  const fetchMock = vi.mocked(fetch);
-  const [target, options] = fetchMock.mock.calls.at(-1) ?? [];
-  return { target: String(target), options: options as RequestInit };
+function bootstrap(engagement?: string) {
+  return jsonResponse({
+    data: { contractVersion: 1, clientContractVersion: 1, endpoints: { engagement } },
+  });
 }
 
 describe("engagementClient", () => {
@@ -44,44 +43,78 @@ describe("engagementClient", () => {
     vi.unstubAllGlobals();
   });
 
-  it("reads public product review aggregates from Engagement API", async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(
-      jsonResponse({
-        data: { targetCode: "agoraLinenWrapDress", count: 4, average: 4.5 },
-      }),
-    );
+  it("reads both product review projections through one discovery of the advertised Engagement endpoint", async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock
+      .mockResolvedValueOnce(bootstrap("http://localhost:4330/nodics/engagement"))
+      .mockResolvedValueOnce(jsonResponse({ data: { count: 4, average: 4.5 } }))
+      .mockResolvedValueOnce(jsonResponse({ data: { items: [{ reviewCode: "review-1" }], total: 1 } }));
 
-    const response = await getReviewAggregate(config, "agoraLinenWrapDress");
+    const [aggregate, page] = await Promise.all([
+      getReviewAggregate(config, "product-1"),
+      listPublishedReviews(config, "product-1"),
+    ]);
 
-    expect(response.average).toBe(4.5);
-    expect(lastRequest().target).toContain(
-      "http://localhost:4340/nodics/engagementApi/v0/public/review-aggregates/PRODUCT/agoraLinenWrapDress",
+    expect(aggregate.average).toBe(4.5);
+    expect(page.items[0]?.reviewCode).toBe("review-1");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const [discovery, aggregateRequest, reviewsRequest] = fetchMock.mock.calls;
+    const correlations = [aggregateRequest, reviewsRequest].map(([, options]) =>
+      new Headers(options?.headers).get("x-correlation-id"),
     );
-    expect(lastRequest().target).toContain("site=agoraApparelStore");
-    expect(lastRequest().options.headers).toMatchObject({
-      "x-enterprise-code": "default",
-      "x-tenant-code": "default",
-      tenant: "default",
+    expect(correlations).toEqual([expect.stringMatching(/^[a-f0-9-]{36}$/i), expect.stringMatching(/^[a-f0-9-]{36}$/i)]);
+    expect(correlations[0]).not.toBe(correlations[1]);
+    expect(String(discovery[0])).toBe("http://localhost:4300/nodics/backoffice/v0/bootstrap/public");
+    expect(discovery[1]).toMatchObject({
+      cache: "no-store",
+      credentials: "omit",
+      headers: { "x-nodics-client-contract-version": "1" },
     });
+    expect(String(aggregateRequest[0])).toContain(
+      "http://localhost:4330/nodics/engagement/v0/public/review-aggregates/PRODUCT/product-1",
+    );
+    expect(new URL(String(aggregateRequest[0])).searchParams.get("site")).toBe(config.storeCode);
+    expect(aggregateRequest[1]?.headers).toMatchObject({
+      "x-enterprise-code": config.enterpriseCode,
+      "x-tenant-code": config.tenantCode,
+      tenant: config.tenantCode,
+    });
+    expect(String(reviewsRequest[0])).toContain("http://localhost:4330/nodics/engagement/v0/public/reviews");
+    expect(new URL(String(reviewsRequest[0])).searchParams.get("targetCode")).toBe("product-1");
   });
 
-  it("lists sanitized public review projections for PDP display", async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(
-      jsonResponse({
-        data: {
-          items: [{ reviewCode: "review-1", overallRating: 5 }],
-          total: 1,
-        },
-      }),
-    );
+  it.each([
+    ["https://reviews.example.test:8443", "https://reviews.example.test:8443/nodics/engagement"],
+    ["https://reviews.example.test/api/engagementApi", "https://reviews.example.test/api/engagementApi"],
+  ])("uses the explicit override %s without discovery", async (engagementBaseUrl, expectedBase) => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockResolvedValueOnce(jsonResponse({ data: { items: [] } }));
 
-    const response = await listPublishedReviews(config, "agoraLinenWrapDress");
+    await listPublishedReviews({ ...config, engagementBaseUrl }, "product-1");
 
-    expect(response.items[0]?.reviewCode).toBe("review-1");
-    expect(lastRequest().target).toContain(
-      "/nodics/engagementApi/v0/public/reviews",
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toContain(expectedBase + "/v0/public/reviews");
+  });
+
+  it("can retry after no Engagement lease was advertised and follow a changed endpoint", async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockResolvedValueOnce(bootstrap());
+    await expect(getReviewAggregate(config, "product-1")).rejects.toThrow("did not advertise Engagement");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fetchMock
+      .mockResolvedValueOnce(bootstrap("https://preview.example.test:8443/proxy/engagement/"))
+      .mockResolvedValueOnce(jsonResponse({ data: { count: 1 } }));
+    expect((await getReviewAggregate(config, "product-1")).count).toBe(1);
+    expect(String(fetchMock.mock.calls[2][0])).toContain(
+      "https://preview.example.test:8443/proxy/engagement/v0/public/review-aggregates/",
     );
-    expect(lastRequest().target).toContain("targetType=PRODUCT");
-    expect(lastRequest().target).toContain("targetCode=agoraLinenWrapDress");
+  });
+
+  it("rejects an incompatible public bootstrap version before requesting reviews", async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockResolvedValueOnce(jsonResponse({ data: { contractVersion: 2, clientContractVersion: 1 } }));
+    await expect(listPublishedReviews(config, "product-1")).rejects.toThrow("bootstrap contract is incompatible");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

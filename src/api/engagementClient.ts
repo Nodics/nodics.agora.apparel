@@ -1,4 +1,5 @@
 import type { AgoraRuntimeConfig } from '../runtime/config';
+import { profileUrl } from './profileClient';
 
 export interface ReviewAggregate {
   readonly targetType?: string;
@@ -32,8 +33,73 @@ interface Envelope<T> {
   readonly errors?: readonly { readonly message?: string }[];
 }
 
-function engagementUrl(config: AgoraRuntimeConfig, path: string, query?: Readonly<Record<string, string | undefined>>) {
-  const target = new URL(path, config.engagementBaseUrl);
+interface PublicBootstrap {
+  readonly contractVersion?: number;
+  readonly clientContractVersion?: number;
+  readonly endpoints?: { readonly engagement?: string };
+}
+
+const publicBootstrapVersion = 1;
+const pendingEngagementEndpoints = new WeakMap<AgoraRuntimeConfig, Promise<URL>>();
+
+function moduleBaseUrl(value: string) {
+  const url = new URL(value);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error("Agora Engagement requires an HTTP(S) module endpoint");
+  }
+  if (!url.pathname.endsWith("/")) url.pathname += "/";
+  return url;
+}
+
+async function readEngagementEndpoint(config: AgoraRuntimeConfig, signal: AbortSignal) {
+  const response = await fetch(profileUrl(config, "/nodics/backoffice/v0/bootstrap/public"), {
+    cache: "no-store",
+    credentials: "omit",
+    redirect: "error",
+    signal,
+    headers: {
+      Accept: "application/json",
+      "x-nodics-client-contract-version": String(publicBootstrapVersion),
+    },
+  });
+  if (!response.ok) throw new Error("Agora public bootstrap returned HTTP " + response.status);
+
+  const body = (await response.json()) as Envelope<PublicBootstrap> | null;
+  const data = body?.data;
+  if (data?.contractVersion !== publicBootstrapVersion || data.clientContractVersion !== publicBootstrapVersion) {
+    throw new Error("Agora public bootstrap contract is incompatible");
+  }
+  const endpoint = data.endpoints?.engagement;
+  if (typeof endpoint !== "string" || !endpoint) {
+    throw new Error("Agora public bootstrap did not advertise Engagement");
+  }
+  return moduleBaseUrl(endpoint);
+}
+
+function engagementEndpoint(config: AgoraRuntimeConfig, signal: AbortSignal) {
+  if (config.engagementBaseUrl) {
+    const url = moduleBaseUrl(config.engagementBaseUrl);
+    if (url.pathname === "/") url.pathname = "/nodics/engagement/";
+    return url;
+  }
+
+  // Product details request the review list and aggregate concurrently.
+  // Share that lookup and discard it when settled so later requests can discover a moved runtime.
+  let pending = pendingEngagementEndpoints.get(config);
+  if (!pending) {
+    pending = readEngagementEndpoint(config, signal).finally(() => pendingEngagementEndpoints.delete(config));
+    pendingEngagementEndpoints.set(config, pending);
+  }
+  return pending;
+}
+
+async function engagementUrl(
+  config: AgoraRuntimeConfig,
+  path: string,
+  signal: AbortSignal,
+  query?: Readonly<Record<string, string | undefined>>,
+) {
+  const target = new URL(path, await engagementEndpoint(config, signal));
   Object.entries(query ?? {}).forEach(([key, value]) => {
     if (value) target.searchParams.set(key, value);
   });
@@ -52,10 +118,12 @@ async function request<T>(
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), config.requestTimeoutMs);
   try {
-    const response = await fetch(engagementUrl(config, path, query), {
+    const target = await engagementUrl(config, path, controller.signal, query);
+    const response = await fetch(target, {
       signal: controller.signal,
       headers: {
         'content-type': 'application/json',
+        'x-correlation-id': crypto.randomUUID(),
         'x-enterprise-code': config.enterpriseCode,
         'x-tenant-code': config.tenantCode,
         tenant: config.tenantCode,
@@ -74,7 +142,7 @@ async function request<T>(
 export function getReviewAggregate(config: AgoraRuntimeConfig, productCode: string) {
   return request<ReviewAggregate>(
     config,
-    `/nodics/engagementApi/v0/public/review-aggregates/PRODUCT/${encodeURIComponent(productCode)}`,
+    `v0/public/review-aggregates/PRODUCT/${encodeURIComponent(productCode)}`,
     { site: config.storeCode, locale: config.locale },
   );
 }
@@ -82,7 +150,7 @@ export function getReviewAggregate(config: AgoraRuntimeConfig, productCode: stri
 export function listPublishedReviews(config: AgoraRuntimeConfig, productCode: string) {
   return request<PublicReviewPage>(
     config,
-    '/nodics/engagementApi/v0/public/reviews',
+    'v0/public/reviews',
     {
       targetType: 'PRODUCT',
       targetCode: productCode,

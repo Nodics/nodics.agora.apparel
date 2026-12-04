@@ -32,7 +32,7 @@ describe("order lifecycle contract", () => {
     expect(lifecycleReason("APPEAL")).toBe("CANCELLATION_REJECTED");
     expect(preferredResolutionOptions).toContain("SHIP_REPLACEMENT");
     expect(lifecycleFormGuidance.APPEAL).toContain(
-      "Reference a rejected or delayed lifecycle case",
+      "Choose a request to preview its appeal process",
     );
   });
 
@@ -163,8 +163,9 @@ describe("order lifecycle contract", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]).toContain("/orders/order-1/lifecycle/preview");
     expect(preview.rmaCode).toBe("order-1:RMA:1");
+    expect(() => lifecyclePayload("order-1", "APPEAL", { appealReferenceCode: "case-1" })).toThrow();
     expect(
-      lifecyclePayload("order-1", "APPEAL", { appealReferenceCode: "case-1" })
+      lifecyclePayload("order-1", "APPEAL", { appealReferenceCode: "case-1", reasonCode: "RETURN_REJECTED", appealReason: "Review the original return decision." })
         .evidence?.appealReferenceCode,
     ).toBe("case-1");
     vi.unstubAllGlobals();

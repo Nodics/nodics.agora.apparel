@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { useLocalCart } from "./cartState";
+import { sameCartSelection, useLocalCart } from "./cartState";
 
 describe("useLocalCart", () => {
   it("adds PDP quantity as one cart mutation and rolls up repeated Product quantities", () => {
@@ -137,5 +137,18 @@ describe("variant identity and browser persistence", () => {
     expect(hook.result.current.entries).toEqual([]);
     hook.unmount();
     window.localStorage.removeItem(key);
+  });
+});
+
+
+describe("sameCartSelection", () => {
+  it("requires the same lines and quantities before accepting an account total", () => {
+    const first = { productCode: "dress", variantCode: "ivory-s", quantity: 1 };
+    const second = { productCode: "shirt", variantCode: "ivory-m", quantity: 2 };
+    expect(sameCartSelection([first, second], [second, { ...first, quantity: "1" }])).toBe(true);
+    expect(sameCartSelection([first], [])).toBe(false);
+    expect(sameCartSelection([first], [{ ...first, variantCode: "ivory-m" }])).toBe(false);
+    expect(sameCartSelection([first], [{ ...first, quantity: "2" }])).toBe(false);
+    expect(sameCartSelection([first, second], [first, first])).toBe(false);
   });
 });
