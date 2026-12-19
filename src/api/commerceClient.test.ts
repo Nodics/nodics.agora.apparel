@@ -245,6 +245,14 @@ describe("commerceClient", () => {
     expect(vi.mocked(fetch).mock.calls.length).toBe(first + 3);
   });
 
+  it("does not retry a rejected edit when the Commerce reply has no error details", async () => {
+    const first = vi.mocked(fetch).mock.calls.length;
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(null, { status: 409 }));
+    await expect(addCartEntry(config, "customer-token", "cart-1", { productCode: "p", sku: "sku", quantity: "1" }, "1"))
+      .rejects.toMatchObject({ status: 409 });
+    expect(vi.mocked(fetch).mock.calls.length).toBe(first + 1);
+  });
+
   it("reads and mutates customer wishlist and compare lists with bearer customer context", async () => {
     vi.mocked(fetch)
       .mockResolvedValueOnce(
@@ -385,6 +393,29 @@ describe("commerceClient", () => {
       idempotencyKey: "promo-idem-1",
       subtotal: "129.00",
     });
+  });
+
+  it("accepts only the original Order and basket, even when the record code is a payment key", async () => {
+    const payload = {
+      cartCode: "cart", orderCode: "order", paymentMethod: "CARD",
+      customer: { email: "buyer@example.test", firstName: "A", lastName: "B" },
+    };
+    const place = () => placeCheckout(config, "token", payload, "original-key");
+    const receipt = { status: "COMPLETED", code: "original-key", cartCode: "cart", evidence: { orderCode: "order" } };
+    const refused = [
+      { data: receipt, failed: true },
+      { data: receipt, result: receipt },
+      { data: { ...receipt, cartCode: "different" } },
+      { data: { ...receipt, orderCode: "different" } },
+      { data: { status: "COMPLETED" } },
+    ];
+    for (const body of refused) {
+      vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(body));
+      await expect(place()).rejects.toThrow();
+    }
+    expect(fetch).toHaveBeenCalledTimes(refused.length);
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ data: receipt }));
+    await expect(place()).resolves.toMatchObject({ orderCode: "order" });
   });
 
   it("places checkout with idempotency and customer-safe payment token payload", async () => {

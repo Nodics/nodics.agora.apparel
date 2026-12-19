@@ -1152,9 +1152,10 @@ describe("Agora storefront journey", () => {
 
   it("renders Home to PLP to PDP to authenticated checkout against backend API contracts", async () => {
     const user = userEvent.setup();
+    let placedOrder = "";
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const target = String(input);
         if (isCmsPageRequest(input)) return agoraCmsPageResponse();
         if (target.includes("/customer/authenticate")) {
@@ -1248,11 +1249,13 @@ describe("Agora storefront journey", () => {
       if (target.endsWith("/checkouts/carts/agora-cart-1/payment-methods"))
           return checkoutPaymentMethodsResponse();
         if (target.includes("/checkouts/place")) {
+          placedOrder = JSON.parse(String(init?.body)).orderCode;
+          expect(placedOrder).toMatch(/^storefront-order-/);
           return new Response(
             JSON.stringify({
               data: {
-                code: "storefront-order-confirmed",
-                orderCode: "storefront-order-confirmed",
+                code: placedOrder,
+                orderCode: placedOrder,
                 cartCode: "agora-cart-1",
                 status: "PLACED",
                 evidence: {
@@ -1334,7 +1337,7 @@ describe("Agora storefront journey", () => {
             JSON.stringify({
               data: [
                 {
-                  code: "storefront-order-confirmed",
+                  code: placedOrder,
                   cartCode: "agora-cart-1",
                   status: "PLACED",
                   currency: "USD",
@@ -1346,14 +1349,14 @@ describe("Agora storefront journey", () => {
           );
         }
         if (
-          target.includes("/orders/storefront-order-confirmed") &&
+          target.includes(`/orders/${placedOrder}`) &&
           !target.includes("/lifecycle")
         ) {
           return new Response(
             JSON.stringify({
               data: {
                 order: {
-                  code: "storefront-order-confirmed",
+                  code: placedOrder,
                   cartCode: "agora-cart-1",
                   status: "PLACED",
                   totalAmount: "135.45",
@@ -1369,15 +1372,15 @@ describe("Agora storefront journey", () => {
                 ],
                 lifecycle: [
                   {
-                    code: "storefront-order-confirmed:earlier-return", orderCode: "storefront-order-confirmed",
+                    code: `${placedOrder}:earlier-return`, orderCode: placedOrder,
                     requestType: "RETURN", status: "REJECTED",
                   },
                   {
-                    code: "storefront-order-confirmed:return",
-                    orderCode: "storefront-order-confirmed",
+                    code: `${placedOrder}:return`,
+                    orderCode: placedOrder,
                     requestType: "RETURN",
                     status: "SUBMITTED",
-                    rmaCode: "RMA-storefront-order-confirmed-1",
+                    rmaCode: `RMA-${placedOrder}-1`,
                     refundPreview: {
                       status: "REQUIRES_BACKOFFICE_CALCULATION",
                       reconciliationRequired: true,
@@ -1402,11 +1405,11 @@ describe("Agora storefront journey", () => {
                     },
                   },
                   {
-                    code: "storefront-order-confirmed:exchange",
-                    orderCode: "storefront-order-confirmed",
+                    code: `${placedOrder}:exchange`,
+                    orderCode: placedOrder,
                     requestType: "EXCHANGE",
                     status: "SUBMITTED",
-                    rmaCode: "RMA-storefront-order-confirmed-2",
+                    rmaCode: `RMA-${placedOrder}-2`,
                     replacementSelectionRequired: true,
                     automationPlan: [
                       {
@@ -1430,12 +1433,12 @@ describe("Agora storefront journey", () => {
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }
-        if (target.includes("/orders/storefront-order-confirmed/lifecycle")) {
+        if (target.includes(`/orders/${placedOrder}/lifecycle`)) {
           return new Response(
             JSON.stringify({
               data: {
-                code: "storefront-order-confirmed:cancellation",
-                orderCode: "storefront-order-confirmed",
+                code: `${placedOrder}:cancellation`,
+                orderCode: placedOrder,
                 requestType: "CANCELLATION",
                 status: "SUBMITTED",
                 automationPlan: [
@@ -1684,7 +1687,7 @@ describe("Agora storefront journey", () => {
     await waitFor(() =>
       expect(screen.getByRole("heading", { name: /Thank you/i })).toBeTruthy(),
     );
-    expect(screen.getByText(/Order storefront-order-confirmed/)).toBeTruthy();
+    expect(screen.getByText(new RegExp(`Order ${placedOrder}`))).toBeTruthy();
     expect(screen.getByText(/Status: PLACED/)).toBeTruthy();
     expect(
       screen.getByText(/Shipping: STANDARD/),
@@ -1700,11 +1703,11 @@ describe("Agora storefront journey", () => {
     );
     expect(
       screen.getByRole("button", {
-        name: /storefront-order-confirmed · PLACED · USD 135.45/,
+        name: new RegExp(`${placedOrder} · PLACED · USD 135.45`),
       }),
     ).toBeTruthy();
     expect(
-      screen.getByRole("heading", { name: /Order storefront-order-confirmed/ }),
+      screen.getByRole("heading", { name: new RegExp(`Order ${placedOrder}`) }),
     ).toBeTruthy();
     expect(screen.getByText(/Cart: agora-cart-1/)).toBeTruthy();
     expect(screen.getByText(/Lifecycle records: 3/)).toBeTruthy();
@@ -1715,7 +1718,7 @@ describe("Agora storefront journey", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        /RETURN · SUBMITTED · RMA RMA-storefront-order-confirmed-1 · refund REQUIRES_BACKOFFICE_CALCULATION/,
+        new RegExp(`RETURN · SUBMITTED · RMA RMA-${placedOrder}-1 · refund REQUIRES_BACKOFFICE_CALCULATION`),
       ),
     ).toBeTruthy();
     expect(screen.getByText(/Tracking IN_TRANSIT/)).toBeTruthy();
@@ -1726,7 +1729,7 @@ describe("Agora storefront journey", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        /EXCHANGE · SUBMITTED · RMA RMA-storefront-order-confirmed-2 · replacement selection required/,
+        new RegExp(`EXCHANGE · SUBMITTED · RMA RMA-${placedOrder}-2 · replacement selection required`),
       ),
     ).toBeTruthy();
     expect(screen.getAllByRole("list", { name: "RETURN timeline" })).toHaveLength(2);
@@ -1783,15 +1786,15 @@ describe("Agora storefront journey", () => {
     const appealSubmit = screen.getByRole("button", { name: "Submit APPEAL" }) as HTMLButtonElement;
     expect(appealPreview.disabled).toBe(true);
     expect(appealSubmit.disabled).toBe(true);
-    await user.selectOptions(screen.getByLabelText("Request to review"), "storefront-order-confirmed:return");
+    await user.selectOptions(screen.getByLabelText("Request to review"), `${placedOrder}:return`);
     await user.click(appealPreview);
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
       String(url).endsWith("/lifecycle/preview") && JSON.stringify(JSON.parse(String(init?.body))) ===
-        JSON.stringify({ requestType: "APPEAL", policyVersion: "1", evidence: { appealReferenceCode: "storefront-order-confirmed:return" } }),
+        JSON.stringify({ requestType: "APPEAL", policyVersion: "1", evidence: { appealReferenceCode: `${placedOrder}:return` } }),
     )).toBe(true));
     expect(appealSubmit.disabled).toBe(true);
     expect(screen.queryByRole("option", { name: "RETURN_REJECTED" })).toBeNull();
-    await user.selectOptions(screen.getByLabelText("Request to review"), "storefront-order-confirmed:earlier-return");
+    await user.selectOptions(screen.getByLabelText("Request to review"), `${placedOrder}:earlier-return`);
     await user.selectOptions(screen.getByLabelText("Lifecycle reason code"), "RETURN_REJECTED");
     await user.type(screen.getByLabelText("Appeal reason"), "Please review the rejection notice.");
     await user.click(appealSubmit);
@@ -2091,15 +2094,18 @@ describe("Agora storefront journey", () => {
   it("blocks checkout placement until shipping and payment requirements are valid", async () => {
     const user = userEvent.setup();
     const placements: unknown[] = [];
+    let codOrder = "";
     let offerAvailable = true;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const target = String(input);
       if (target.endsWith("/checkouts/place")) {
-        placements.push(JSON.parse(String(init?.body)));
-        return jsonResponse({ data: { orderCode: "cod-order", status: "PLACED" } });
+        const submitted = JSON.parse(String(init?.body));
+        placements.push(submitted);
+        codOrder = submitted.orderCode;
+        return jsonResponse({ data: { orderCode: codOrder, status: "PLACED" } });
       }
-      if (target.endsWith("/orders/cod-order"))
-        return jsonResponse({ data: { order: { code: "cod-order", cartCode: "agora-cart-1", status: "PLACED" }, entries: [] } });
+      if (target.endsWith("/orders/" + codOrder))
+        return jsonResponse({ data: { order: { code: codOrder, cartCode: "agora-cart-1", status: "PLACED" }, entries: [] } });
       if (target.endsWith("/customer/authenticate"))
         return jsonResponse({ data: { authToken: "buyer-token", loginId: "alex@example.com", email: "alex@example.com" } });
       if (target.endsWith("/shipping/methods?storeCode=agoraApparelStore")) return shippingMethodsResponse();
@@ -2203,6 +2209,9 @@ describe("Agora storefront journey", () => {
     await user.click(confirm);
     await waitFor(() => expect(placements).toHaveLength(1));
     expect(placements[0]).toMatchObject({ paymentMethod: "CASH_ON_DELIVERY", acceptTerms: true });
+    expect(await screen.findByRole("heading", { name: "Order placed" })).toBeTruthy();
+    expect(screen.getByText("Payment is due on delivery.")).toBeTruthy();
+    expect(screen.queryByText("Payment confirmed")).toBeNull();
   });
 
   it.each(["http", "network"])(

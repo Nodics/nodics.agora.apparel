@@ -1,3 +1,4 @@
+import { envelopeData, type Envelope } from "./ownerResponse";
 import type { AgoraRuntimeConfig } from '../runtime/config';
 
 export interface CustomerAuthenticationResponse {
@@ -10,22 +11,8 @@ export interface CustomerAuthenticationResponse {
   readonly email?: string;
 }
 
-interface Envelope<T> {
-  readonly data?: T;
-  readonly result?: T;
-  readonly authToken?: string;
-  readonly accessToken?: string;
-  readonly refreshToken?: string;
-  readonly message?: string;
-  readonly errors?: readonly { readonly message?: string }[];
-}
-
 export function profileUrl(config: AgoraRuntimeConfig, path: string) {
   return new URL(path, config.profileBaseUrl);
-}
-
-function envelopeData<T>(body: Envelope<T>): T {
-  return (body.data ?? body.result ?? body) as T;
 }
 
 async function parseBody<T>(response: Response): Promise<Envelope<T>> {
@@ -38,7 +25,7 @@ async function parseBody<T>(response: Response): Promise<Envelope<T>> {
   }
 }
 
-async function request<T>(config: AgoraRuntimeConfig, path: string, options: RequestInit = {}): Promise<T> {
+async function profileResponse<T>(config: AgoraRuntimeConfig, path: string, options: RequestInit): Promise<Envelope<T>> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), config.requestTimeoutMs);
   try {
@@ -58,20 +45,35 @@ async function request<T>(config: AgoraRuntimeConfig, path: string, options: Req
       const message = body.message ?? body.errors?.[0]?.message ?? `Agora profile request failed: ${response.status}`;
       throw new Error(message);
     }
-    return envelopeData(body);
+    return body;
   } finally {
     window.clearTimeout(timeout);
   }
 }
 
+async function request<T>(config: AgoraRuntimeConfig, path: string, options: RequestInit = {}): Promise<T> {
+  return envelopeData(await profileResponse<T>(config, path, options));
+}
+
 /** Use Profile's customer-only cookie path. The browser sends the refresh cookie only to Profile. */
+export function browserSessionRequest(config: AgoraRuntimeConfig, action: 'logout', body: object, csrf: string): Promise<true>;
+export function browserSessionRequest(config: AgoraRuntimeConfig, action: 'authenticate'|'restore', body: object, csrf?: string): Promise<CustomerAuthenticationResponse>;
 export function browserSessionRequest(config: AgoraRuntimeConfig, action: 'authenticate'|'restore'|'logout',
   body: object, csrf?: string) {
   if (window.location.protocol !== 'https:' || new URL(config.profileBaseUrl).protocol !== 'https:' ||
       (action !== 'authenticate' && !csrf)) throw new Error('Please sign in on the secure storefront.');
-  return request<CustomerAuthenticationResponse>(config, '/nodics/profile/v0/customer/browser/' + action, {
+  return profileResponse<CustomerAuthenticationResponse | true>(config, '/nodics/profile/v0/customer/browser/' + action, {
     method:'POST', credentials:'include', cache:'no-store', redirect:'error',
     headers:csrf ? {'x-csrf-token':csrf} : {}, body:JSON.stringify(body),
+  }).then(reply => {
+    const result = envelopeData(reply);
+    if (action === 'logout') {
+      if (reply.code !== 'SUC_AUTH_00000' || reply.result !== true)
+        throw new Error('Profile could not confirm sign-out.');
+      return true as const;
+    }
+    if (result === true || typeof result !== 'object') throw new Error('Please sign in again.');
+    return result;
   });
 }
 

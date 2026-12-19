@@ -107,6 +107,14 @@ Saved addresses use the private Profile account endpoint. The customer chooses o
 
 On HTTPS with a secure Profile endpoint, open the account panel and choose **Resume my session**. Profile checks the customer cookie, rotates it and returns the signed account. The app keeps the access token in memory and stores only a digest for recognizing that session in its original selling context. Losing the session or changing the Store requires sign-in. Use the normal account sign-in for purchases. This operation cannot reset a password or turn a guest basket into a shopper identity.
 
+Sign-out always clears local access. Only Profile's explicit logout receipt
+confirms server revocation. Keep that distinction when customizing account
+messages. The Checkout client matches the submitted Order and basket before
+clearing a purchase. A payment journal key is not an Order reference. Follow
+the original Order when confirmation is uncertain. Cash on delivery confirms
+placement with payment still due. See the Profile, Commerce and payment result
+tests before changing the checkout presentation.
+
 ## Buying as a guest and recovering an account
 
 Use **Shop as a guest** for one basket of physical products at this Store. Consent to the limited shopper record and keep the private purchase code. Reopen the same purchase with that code. Keep it out of URLs, logs and browser storage. Use an ordinary signed account for digital purchases.

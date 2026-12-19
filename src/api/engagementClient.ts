@@ -1,3 +1,4 @@
+import { envelopeData, isOwnerResponse, type Envelope } from "./ownerResponse";
 /** @file Public product reviews and signed customer commands through the configured Engagement owner. */
 import type { AgoraRuntimeConfig } from "../runtime/config";
 import { profileUrl } from "./profileClient";
@@ -28,13 +29,6 @@ export interface PublicReview {
 export interface PublicReviewPage {
   readonly items: readonly PublicReview[];
   readonly total?: number;
-}
-
-interface Envelope<T> {
-  readonly data?: T;
-  readonly result?: T;
-  readonly message?: string;
-  readonly errors?: readonly { readonly message?: string }[];
 }
 
 interface PublicBootstrap {
@@ -87,7 +81,7 @@ async function readEngagementEndpoint(
   const body = (await response.json()) as Envelope<PublicBootstrap> | null;
   const data = body?.data;
   if (
-    data?.contractVersion !== publicBootstrapVersion ||
+    !isOwnerResponse(body) || data?.contractVersion !== publicBootstrapVersion ||
     data.clientContractVersion !== publicBootstrapVersion
   ) {
     throw new Error("Agora public bootstrap contract is incompatible");
@@ -129,10 +123,6 @@ async function engagementUrl(
     if (value) target.searchParams.set(key, value);
   });
   return target;
-}
-
-function envelopeData<T>(body: Envelope<T>): T {
-  return (body.data ?? body.result ?? body) as T;
 }
 
 async function request<T>(
@@ -187,15 +177,7 @@ async function request<T>(
           `Agora engagement request failed: ${response.status}`,
       );
     }
-    if (
-      customer &&
-      (!body ||
-        body.errors?.length ||
-        !body.data ||
-        ("success" in body && body.success === false) ||
-        ("acknowledged" in body && body.acknowledged === false) ||
-        ("error" in body && body.error))
-    )
+    if (customer && (!isOwnerResponse(body) || !body.data))
       throw new Error("Unconfirmed review");
     return envelopeData(body);
   } finally {

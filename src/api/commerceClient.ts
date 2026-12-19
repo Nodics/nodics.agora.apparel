@@ -1,3 +1,4 @@
+import { envelopeData, type Envelope } from "./ownerResponse";
 import type { AgoraRuntimeConfig } from "../runtime/config";
 
 export interface MediaDescriptor {
@@ -335,14 +336,6 @@ export class CommerceRequestError extends Error {
   }
 }
 
-interface Envelope<T> {
-  readonly code?: string;
-  readonly data?: T;
-  readonly result?: T;
-  readonly message?: string;
-  readonly errors?: readonly { readonly message?: string }[];
-}
-
 export function commerceUrl(
   config: AgoraRuntimeConfig,
   path: string,
@@ -353,10 +346,6 @@ export function commerceUrl(
     if (value) target.searchParams.set(key, value);
   });
   return target;
-}
-
-function envelopeData<T>(body: Envelope<T>): T {
-  return (body.data ?? body.result ?? body) as T;
 }
 
 async function parseBody<T>(response: Response): Promise<Envelope<T>> {
@@ -397,10 +386,10 @@ async function request<T>(
     const body = await parseBody<T>(response);
     if (!response.ok) {
       const message =
-        body.message ??
-        body.errors?.[0]?.message ??
+        body?.message ??
+        body?.errors?.[0]?.message ??
         `Agora commerce request failed: ${response.status}`;
-      throw new CommerceRequestError(response.status, body.code, message);
+      throw new CommerceRequestError(response.status, body?.code, message);
     }
     return envelopeData(body);
   } finally {
@@ -717,7 +706,16 @@ export function placeCheckout(
       },
       body: JSON.stringify(payload),
     },
-  );
+  ).then(receipt => {
+    // A completed payment journal can use the original command key as its record code.
+    const orderCode = receipt.orderCode ?? receipt.evidence?.orderCode ?? receipt.code;
+    if ((orderCode !== undefined && orderCode !== payload.orderCode) ||
+        (receipt.evidence?.orderCode !== undefined && receipt.evidence.orderCode !== payload.orderCode) ||
+        (receipt.cartCode !== undefined && receipt.cartCode !== payload.cartCode) ||
+        (["COMPLETED", "PLACED"].includes(String(receipt.status).toUpperCase()) && !orderCode))
+      throw new Error("Check the original order before trying another payment.");
+    return { ...receipt, orderCode };
+  });
 }
 
 export function readCustomerOrder(

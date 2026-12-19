@@ -1,3 +1,4 @@
+import { isOwnerResponse } from '../api/ownerResponse';
 import { parseCmsResolvedPage, type CmsResolvedPageContract } from './cmsContract';
 
 export interface ResolveCmsPageInput {
@@ -55,7 +56,7 @@ export async function resolveCmsPage(
       throw new CmsPageDeliveryError(response.status >= 500 ? 'service-unavailable' : 'invalid-response', `CMS delivery returned HTTP ${response.status}`, response.status);
     }
     const document: unknown = await response.json();
-    if (!document || typeof document !== 'object' || Array.isArray(document) || !('result' in document)) throw new CmsPageDeliveryError('invalid-response', 'CMS returned an invalid response envelope');
+    if (!isOwnerResponse(document) || !('result' in document)) throw new CmsPageDeliveryError('invalid-response', 'CMS returned an invalid response envelope');
     return parseCmsResolvedPage((document as { result: unknown }).result);
   } catch (error) {
     if (controller.signal.aborted) throw new CmsPageDeliveryError('service-unavailable', 'CMS page delivery timed out');

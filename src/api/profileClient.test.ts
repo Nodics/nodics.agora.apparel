@@ -52,6 +52,18 @@ describe("profileClient", () => {
     vi.stubGlobal("fetch", vi.fn());
   });
 
+  it("requires Profile to confirm revocation before reporting secure sign-out", async () => {
+    const secure = { ...config, profileBaseUrl: "https://store.example.test:4300" };
+    const logout = () => browserSessionRequest(secure, "logout", {}, "csrf");
+    const receipt = { code: "SUC_AUTH_00000", result: true };
+    for (const body of [{}, { result: true }, { ...receipt, result: false }, { ...receipt, acknowledged: false }]) {
+      vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(body));
+      await expect(logout()).rejects.toThrow();
+    }
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(receipt));
+    await expect(logout()).resolves.toBe(true);
+  });
+
   it("binds session recovery to this Store and the current rotating cookie", async () => {
     const secure = { ...config, profileBaseUrl: "https://store.example.test:4300" };
     vi.stubGlobal("crypto", webcrypto);

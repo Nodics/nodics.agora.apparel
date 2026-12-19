@@ -2197,13 +2197,9 @@ export function StorefrontPage() {
       );
       setConfirmation(response);
       setConfirmedPaymentLabel(paymentLabel);
-      const placement = paymentResultViewModel(response.status);
+      const placement = paymentResultViewModel(response.status, undefined, selectedPaymentOption.code);
       setPaymentResult(placement);
-      const liveOrderCode =
-        response.orderCode ??
-        response.code ??
-        response.evidence?.orderCode ??
-        nextOrderCode;
+      const liveOrderCode = response.orderCode ?? nextOrderCode;
       setSelectedOrderCode(liveOrderCode);
       if (placement.state !== "SUCCESS") {
         setOrderDetail(undefined);
@@ -2307,9 +2303,7 @@ export function StorefrontPage() {
   );
   const confirmedOrderCode =
     orderDetail?.order.code ??
-    confirmation?.orderCode ??
-    confirmation?.code ??
-    confirmation?.evidence?.orderCode;
+    confirmation?.orderCode;
   const confirmedStatus =
     orderDetail?.order.status ?? confirmation?.status ?? "PLACED";
   const confirmedTotal = formatQuotedAmount(orderDetail?.order.totalAmount);
@@ -4414,9 +4408,9 @@ export function StorefrontPage() {
           <p className="eyebrow">Payment Result</p>
           <h2>{paymentResult.title}</h2>
           <p>{paymentResult.message}</p>
-          {confirmation?.orderCode || confirmation?.code ? (
+          {confirmation?.orderCode ? (
             <p>
-              Order reference: {confirmation.orderCode ?? confirmation.code}
+              Order reference: {confirmation.orderCode}
             </p>
           ) : null}
           {paymentResult.state === "SUCCESS" ? (

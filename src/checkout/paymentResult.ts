@@ -7,7 +7,7 @@ export interface PaymentResultViewModel {
   readonly retryAvailable: boolean;
 }
 
-export function paymentResultViewModel(status?: string, errorMessage?: string): PaymentResultViewModel {
+export function paymentResultViewModel(status?: string, errorMessage?: string, method?: string): PaymentResultViewModel {
   const normalized = String(status ?? '').toUpperCase();
   if (['FAILED', 'DECLINED', 'CANCELLED'].includes(normalized) || errorMessage) {
     return {
@@ -18,6 +18,14 @@ export function paymentResultViewModel(status?: string, errorMessage?: string): 
     };
   }
   if (normalized === 'COMPLETED' || normalized === 'PLACED') {
+    if (method === 'CASH_ON_DELIVERY') {
+      return {
+        state: 'SUCCESS',
+        title: 'Order placed',
+        message: 'Payment is due on delivery.',
+        retryAvailable: false,
+      };
+    }
     return {
       state: 'SUCCESS',
       title: 'Payment confirmed',

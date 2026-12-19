@@ -1,3 +1,4 @@
+import { isOwnerResponse } from '../api/ownerResponse';
 import { componentLimits, type CmsComponentContract, type CmsResolvedPageContract } from './cmsContract';
 import type { AgoraRuntimeConfig } from '../runtime/config';
 
@@ -62,6 +63,7 @@ function optionalNumber(value: unknown): number | undefined {
 
 function envelopeResult(value: unknown): unknown {
   const envelope = asRecord(value, 'WCMS Experience response envelope');
+  if (!isOwnerResponse(envelope)) throw new Error('WCMS Experience could not be confirmed');
   if ('result' in envelope) return envelope.result;
   if ('data' in envelope) return envelope.data;
   throw new Error('WCMS Experience response does not contain result data');

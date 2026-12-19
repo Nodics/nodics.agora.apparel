@@ -3,6 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { checkoutPlacementError, paymentResultViewModel } from './paymentResult';
 
 describe('paymentResultViewModel', () => {
+  it('confirms the Order without claiming payment for cash on delivery', () => {
+    expect(paymentResultViewModel('COMPLETED', undefined, 'CASH_ON_DELIVERY')).toMatchObject({
+      state: 'SUCCESS', title: 'Order placed', message: 'Payment is due on delivery.', retryAvailable: false,
+    });
+    expect(paymentResultViewModel('PENDING', undefined, 'CASH_ON_DELIVERY').state).toBe('PENDING');
+  });
+
   it('separates success pending and failure outcomes for customer retry/resume UX', () => {
     expect(paymentResultViewModel('PLACED')).toMatchObject({ state: 'SUCCESS', retryAvailable: false });
     expect(paymentResultViewModel('PAYMENT_PENDING')).toMatchObject({ state: 'PENDING', retryAvailable: false });
