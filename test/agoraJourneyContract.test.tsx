@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { saveAgoraCustomerSession } from "../src/customer/customerSession";
 import { StorefrontPage } from "../src/pages/StorefrontPage";
 
 async function enterTestCustomer(user: ReturnType<typeof userEvent.setup>) {
@@ -484,7 +485,7 @@ function agoraCmsPageResponse() {
               },
               copyright: "© 2026 Nodics. All rights reserved.",
               brandLabel: "Nodics Agora",
-              legalLinks: ["Privacy", "Terms", "Cookies"],
+              legalLinks: [{label:"Privacy",path:"/privacy"}, {label:"Terms",path:"#footer-terms",guidance:"Ask customer care."}, {label:"Orphan",path:"#footer-orphan"}, {label:"Cookies",path:"//external.invalid"}],
             },
             11,
           ),
@@ -559,6 +560,43 @@ describe("Agora storefront journey", () => {
     window.sessionStorage.clear();
     window.history.pushState({}, "", "/");
   });
+
+  it.each([[390, "mobile"], [1280, "desktop"]] as const)(
+    "renders repeated WCMS placements in order at %i pixels for %s",
+    async (width, device) => {
+      vi.stubGlobal("innerWidth", width);
+      window.history.pushState({}, "", "/shop");
+      const calls: string[] = [];
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (isCmsPageRequest(input)) return agoraCmsPageResponse();
+        if (String(input).endsWith("/wcmsExperience/v0/delivery/resolve")) {
+          const context = JSON.parse(String(init?.body));
+          calls.push(context.device);
+          return jsonResponse({ data: { site: context.site, pageType: context.pageType, slots: {
+            hero: ["Summer", "Winter"].map(heading => ({
+              placementCode: heading, componentCode: "reused", rendererKey: "agora.productListing",
+              properties: { heading }, components: [{
+                componentCode: "rail", rendererKey: "agora.productRail", slot: "featuredCarousel",
+                properties: { heading: heading + " picks", productCodes: ["agoraLinenWrapDress"] },
+              }],
+            })),
+          } } });
+        }
+        return jsonResponse({ data: { products: [{
+          productCode: "agoraLinenWrapDress", name: "Linen Wrap Dress", summary: "Linen dress",
+          brand: "Nodics Atelier", price: { currency: "USD", unitAmount: "129" },
+          availability: { available: true, status: "IN_STOCK" },
+          variantCodes: linenWrapDressApparel.options.map(option => option.variantCode),
+          defaultVariantCode: "agoraLinenWrapDressIvoryS", apparel: linenWrapDressApparel,
+        }] } });
+      }));
+      render(<StorefrontPage />);
+      await screen.findByRole("heading", { name: "Winter picks" });
+      expect(calls).toEqual([device]);
+      expect(screen.getAllByRole("heading", { name: /^(Summer|Winter)/ }).map(item => item.textContent))
+        .toEqual(["Summer", "Summer picks", "Winter", "Winter picks"]);
+    },
+  );
 
   it("routes from home to collection index and then into a search-backed collection listing", async () => {
     const user = userEvent.setup();
@@ -968,9 +1006,9 @@ describe("Agora storefront journey", () => {
     const cartCode = "reviewed-cart";
     const product = { productCode: "linenWrap", variantCode: "linenS", name: "Linen Wrap Dress", quantity: 1 };
     const nextCart = JSON.stringify([{ productCode: "successorItem", quantity: 3 }]);
-    window.localStorage.setItem("nodics.storefront.customerSession", JSON.stringify({
-      accessToken: "signed-shopper", mode: "authenticated", customerId: "alex",
-    }));
+    saveAgoraCustomerSession({
+      accessToken: "signed-shopper", mode: "authenticated", customerId: "alex", email: "alex@example.com",
+    });
     window.localStorage.setItem(cartKey, JSON.stringify([product]));
     window.localStorage.setItem(ownerKey, cartCode);
     window.history.pushState({}, "", "/cart");
@@ -1015,9 +1053,9 @@ describe("Agora storefront journey", () => {
 
   it("requires an owner-visible order before displaying return or refund actions", async () => {
     const user = userEvent.setup();
-    window.localStorage.setItem("nodics.storefront.customerSession", JSON.stringify({
-      accessToken: "signed-in-customer-token", mode: "authenticated", customerId: "alex",
-    }));
+    saveAgoraCustomerSession({
+      accessToken: "signed-in-customer-token", mode: "authenticated", customerId: "alex", email: "alex@example.com",
+    });
     const calls: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input);
@@ -1037,15 +1075,12 @@ describe("Agora storefront journey", () => {
 
   it("lists purchased coupon entitlements and reveals a customer-owned coupon code", async () => {
     const user = userEvent.setup();
-    window.localStorage.setItem(
-      "nodics.storefront.customerSession",
-      JSON.stringify({
+    saveAgoraCustomerSession({
         accessToken: "signed-in-customer-token",
         mode: "authenticated",
         customerId: "alex@example.com",
         email: "alex@example.com",
-      }),
-    );
+      });
     window.history.pushState({}, "", "/coupons");
     vi.stubGlobal(
       "fetch",
@@ -1101,6 +1136,18 @@ describe("Agora storefront journey", () => {
     expect(
       await screen.findByText("Coupon code added to checkout."),
     ).toBeTruthy();
+  });
+
+  it("uses only authored local legal links and collects no email without a preference destination", async () => {
+    vi.stubGlobal("fetch",vi.fn((input: RequestInfo|URL)=>Promise.resolve(isCmsPageRequest(input)?agoraCmsPageResponse():jsonResponse({data:{products:[]}}))));
+    render(<StorefrontPage />);
+    expect((await screen.findByRole("link",{name:"Privacy"})).getAttribute("href")).toBe("/privacy");
+    expect(screen.queryByRole("link",{name:"Cookies"})).toBeNull();
+    expect(screen.queryByRole("link",{name:"Orphan"})).toBeNull();
+    expect(screen.getByRole("link",{name:"Terms"}).getAttribute("href")).toBe("#footer-terms");
+    expect(document.getElementById("footer-terms")?.textContent).toContain("Ask customer care.");
+    expect(screen.queryByLabelText("Newsletter email")).toBeNull();
+    expect(screen.queryByText("Subscribe")).toBeNull();
   });
 
   it("renders Home to PLP to PDP to authenticated checkout against backend API contracts", async () => {
@@ -1197,7 +1244,7 @@ describe("Agora storefront journey", () => {
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }
-        if (target.endsWith("/shipping/methods")) return shippingMethodsResponse();
+        if (target.endsWith("/shipping/methods?storeCode=agoraApparelStore")) return shippingMethodsResponse();
       if (target.endsWith("/checkouts/carts/agora-cart-1/payment-methods"))
           return checkoutPaymentMethodsResponse();
         if (target.includes("/checkouts/place")) {
@@ -1756,7 +1803,7 @@ describe("Agora storefront journey", () => {
   it("requires a signed-in Cart before loading payment methods", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input).endsWith("/shipping/methods")) return shippingMethodsResponse();
+      if (String(input).endsWith("/shipping/methods?storeCode=agoraApparelStore")) return shippingMethodsResponse();
       if (isCmsPageRequest(input)) return agoraCmsPageResponse();
       return jsonResponse({
         data: {
@@ -2055,7 +2102,7 @@ describe("Agora storefront journey", () => {
         return jsonResponse({ data: { order: { code: "cod-order", cartCode: "agora-cart-1", status: "PLACED" }, entries: [] } });
       if (target.endsWith("/customer/authenticate"))
         return jsonResponse({ data: { authToken: "buyer-token", loginId: "alex@example.com", email: "alex@example.com" } });
-      if (target.endsWith("/shipping/methods")) return shippingMethodsResponse();
+      if (target.endsWith("/shipping/methods?storeCode=agoraApparelStore")) return shippingMethodsResponse();
       if (target.endsWith("/checkouts/carts/agora-cart-1/payment-methods"))
         return checkoutPaymentMethodsResponse(false);
       if (target.endsWith("/calculations")) {

@@ -1,5 +1,6 @@
-import type { AgoraRuntimeConfig } from '../runtime/config';
-import { profileUrl } from './profileClient';
+/** @file Public product reviews and signed customer commands through the configured Engagement owner. */
+import type { AgoraRuntimeConfig } from "../runtime/config";
+import { profileUrl } from "./profileClient";
 
 export interface ReviewAggregate {
   readonly targetType?: string;
@@ -16,7 +17,10 @@ export interface PublicReview {
   readonly overallRating?: number;
   readonly title?: string;
   readonly body?: string;
-  readonly authenticity?: { readonly verified?: boolean; readonly type?: string };
+  readonly authenticity?: {
+    readonly verified?: boolean;
+    readonly type?: string;
+  };
   readonly helpfulCount?: number;
   readonly publishedAt?: string;
 }
@@ -40,33 +44,52 @@ interface PublicBootstrap {
 }
 
 const publicBootstrapVersion = 1;
-const pendingEngagementEndpoints = new WeakMap<AgoraRuntimeConfig, Promise<URL>>();
+const pendingEngagementEndpoints = new WeakMap<
+  AgoraRuntimeConfig,
+  Promise<URL>
+>();
 
 function moduleBaseUrl(value: string) {
   const url = new URL(value);
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+  if (
+    !["http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  ) {
     throw new Error("Agora Engagement requires an HTTP(S) module endpoint");
   }
   if (!url.pathname.endsWith("/")) url.pathname += "/";
   return url;
 }
 
-async function readEngagementEndpoint(config: AgoraRuntimeConfig, signal: AbortSignal) {
-  const response = await fetch(profileUrl(config, "/nodics/backoffice/v0/bootstrap/public"), {
-    cache: "no-store",
-    credentials: "omit",
-    redirect: "error",
-    signal,
-    headers: {
-      Accept: "application/json",
-      "x-nodics-client-contract-version": String(publicBootstrapVersion),
+async function readEngagementEndpoint(
+  config: AgoraRuntimeConfig,
+  signal: AbortSignal,
+) {
+  const response = await fetch(
+    profileUrl(config, "/nodics/backoffice/v0/bootstrap/public"),
+    {
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+      signal,
+      headers: {
+        Accept: "application/json",
+        "x-nodics-client-contract-version": String(publicBootstrapVersion),
+      },
     },
-  });
-  if (!response.ok) throw new Error("Agora public bootstrap returned HTTP " + response.status);
+  );
+  if (!response.ok)
+    throw new Error("Agora public bootstrap returned HTTP " + response.status);
 
   const body = (await response.json()) as Envelope<PublicBootstrap> | null;
   const data = body?.data;
-  if (data?.contractVersion !== publicBootstrapVersion || data.clientContractVersion !== publicBootstrapVersion) {
+  if (
+    data?.contractVersion !== publicBootstrapVersion ||
+    data.clientContractVersion !== publicBootstrapVersion
+  ) {
     throw new Error("Agora public bootstrap contract is incompatible");
   }
   const endpoint = data.endpoints?.engagement;
@@ -87,7 +110,9 @@ function engagementEndpoint(config: AgoraRuntimeConfig, signal: AbortSignal) {
   // Share that lookup and discard it when settled so later requests can discover a moved runtime.
   let pending = pendingEngagementEndpoints.get(config);
   if (!pending) {
-    pending = readEngagementEndpoint(config, signal).finally(() => pendingEngagementEndpoints.delete(config));
+    pending = readEngagementEndpoint(config, signal).finally(() =>
+      pendingEngagementEndpoints.delete(config),
+    );
     pendingEngagementEndpoints.set(config, pending);
   }
   return pending;
@@ -114,32 +139,74 @@ async function request<T>(
   config: AgoraRuntimeConfig,
   path: string,
   query?: Readonly<Record<string, string | undefined>>,
+  customer?: { token: string; body?: object },
 ): Promise<T> {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), config.requestTimeoutMs);
+  const timeout = window.setTimeout(
+    () => controller.abort(),
+    config.requestTimeoutMs,
+  );
   try {
     const target = await engagementUrl(config, path, controller.signal, query);
+    if (customer) {
+      const profile = new URL(config.profileBaseUrl);
+      const local =
+        ["localhost", "127.0.0.1", "[::1]"].includes(profile.hostname) &&
+        profile.hostname === target.hostname;
+      if (
+        !customer.token.trim() ||
+        (target.protocol !== "https:" && !local) ||
+        (!config.engagementBaseUrl &&
+          (profile.hostname !== target.hostname ||
+            (profile.protocol !== "https:" && !local)))
+      )
+        throw new Error("Untrusted review destination");
+    }
     const response = await fetch(target, {
+      redirect: "error",
+      credentials: "omit",
+      cache: "no-store",
+      ...(customer?.body
+        ? { method: "POST", body: JSON.stringify(customer.body) }
+        : {}),
       signal: controller.signal,
       headers: {
-        'content-type': 'application/json',
-        'x-correlation-id': crypto.randomUUID(),
-        'x-enterprise-code': config.enterpriseCode,
-        'x-tenant-code': config.tenantCode,
+        ...(customer ? { authorization: "Bearer " + customer.token } : {}),
+        "content-type": "application/json",
+        "x-correlation-id": crypto.randomUUID(),
+        "x-enterprise-code": config.enterpriseCode,
+        "x-tenant-code": config.tenantCode,
         tenant: config.tenantCode,
       },
     });
     const body = (await response.json()) as Envelope<T>;
     if (!response.ok) {
-      throw new Error(body.message ?? body.errors?.[0]?.message ?? `Agora engagement request failed: ${response.status}`);
+      throw new Error(
+        body.message ??
+          body.errors?.[0]?.message ??
+          `Agora engagement request failed: ${response.status}`,
+      );
     }
+    if (
+      customer &&
+      (!body ||
+        body.errors?.length ||
+        !body.data ||
+        ("success" in body && body.success === false) ||
+        ("acknowledged" in body && body.acknowledged === false) ||
+        ("error" in body && body.error))
+    )
+      throw new Error("Unconfirmed review");
     return envelopeData(body);
   } finally {
     window.clearTimeout(timeout);
   }
 }
 
-export function getReviewAggregate(config: AgoraRuntimeConfig, productCode: string) {
+export function getReviewAggregate(
+  config: AgoraRuntimeConfig,
+  productCode: string,
+) {
   return request<ReviewAggregate>(
     config,
     `v0/public/review-aggregates/PRODUCT/${encodeURIComponent(productCode)}`,
@@ -147,17 +214,130 @@ export function getReviewAggregate(config: AgoraRuntimeConfig, productCode: stri
   );
 }
 
-export function listPublishedReviews(config: AgoraRuntimeConfig, productCode: string) {
-  return request<PublicReviewPage>(
+export function listPublishedReviews(
+  config: AgoraRuntimeConfig,
+  productCode: string,
+) {
+  return request<PublicReviewPage>(config, "v0/public/reviews", {
+    targetType: "PRODUCT",
+    targetCode: productCode,
+    site: config.storeCode,
+    locale: config.locale,
+    limit: "3",
+    sort: "RECENT",
+  });
+}
+
+export interface ShopperReview {
+  code: string;
+  status: string;
+  revision: number;
+  body?: string;
+  overallRating?: number;
+}
+type ReviewRecord = ShopperReview & {
+  site: string;
+  locale: string;
+  targetType: string;
+  targetCode: string;
+};
+
+/** Keep private feedback on the selected product, Store and language. */
+function ownReview(
+  config: AgoraRuntimeConfig,
+  product: string,
+  row: ReviewRecord,
+): ShopperReview {
+  if (
+    !row ||
+    row.targetType !== "PRODUCT" ||
+    row.targetCode !== product ||
+    row.site !== config.storeCode ||
+    row.locale !== config.locale ||
+    typeof row.code !== "string" ||
+    !/^[-A-Za-z0-9_.]+$/.test(row.code) ||
+    !Number.isSafeInteger(row.revision) ||
+    row.revision < 0 ||
+    typeof row.status !== "string" ||
+    !row.status ||
+    (row.body !== undefined && typeof row.body !== "string")
+  )
+    throw new Error("Unconfirmed review scope");
+  return {
+    code: row.code,
+    status: row.status,
+    revision: row.revision,
+    ...(row.body ? { body: row.body } : {}),
+    ...(typeof row.overallRating === "number"
+      ? { overallRating: row.overallRating }
+      : {}),
+  };
+}
+
+/** Signed owner history never uses the public projection as a receipt. */
+export async function shopperReviews(
+  config: AgoraRuntimeConfig,
+  token: string,
+  product: string,
+) {
+  const rows = await request<ReviewRecord[]>(
     config,
-    'v0/public/reviews',
+    "v0/customer/reviews",
     {
-      targetType: 'PRODUCT',
-      targetCode: productCode,
+      targetType: "PRODUCT",
+      targetCode: product,
       site: config.storeCode,
       locale: config.locale,
-      limit: '3',
-      sort: 'RECENT',
     },
+    { token },
   );
+  if (!Array.isArray(rows)) throw new Error("Unconfirmed review history");
+  return rows.map((row) => ownReview(config, product, row));
+}
+
+/** One submission or revision-bound withdrawal. Do not retry a write on an uncertain response. */
+export async function changeReview(
+  config: AgoraRuntimeConfig,
+  token: string,
+  product: string,
+  change: { rating: number; text: string } | { withdraw: ShopperReview },
+) {
+  const previous = "withdraw" in change ? change.withdraw : undefined;
+  const path =
+    "v0/customer/reviews" +
+    (previous ? "/" + encodeURIComponent(previous.code) + "/withdraw" : "");
+  const body =
+    "withdraw" in change
+      ? { expectedRevision: change.withdraw.revision }
+      : {
+          targetType: "PRODUCT",
+          targetCode: product,
+          site: config.storeCode,
+          locale: config.locale,
+          channel: config.channel,
+          overallRating: change.rating,
+          body: change.text.trim(),
+        };
+  const result = await request<ReviewRecord | ReviewRecord[]>(
+    config,
+    path,
+    undefined,
+    { token, body },
+  );
+  const rows = Array.isArray(result) ? result : [result];
+  if (rows.length !== 1) throw new Error("Unconfirmed review result");
+  const row = ownReview(config, product, rows[0]!);
+  if (
+    previous
+      ? row.status !== "WITHDRAWN" ||
+        row.code !== previous.code ||
+        row.revision !== previous.revision + 1
+      : !["PENDING_MODERATION", "SUBMITTED", "APPROVED"].includes(row.status) ||
+        row.revision !== 1 ||
+        ("rating" in change &&
+          (row.overallRating !== change.rating ||
+            (row.body ?? "") !== change.text.trim()))
+  )
+    throw new Error("Unconfirmed review decision");
+  return row;
 }

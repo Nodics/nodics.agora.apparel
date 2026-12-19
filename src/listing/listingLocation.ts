@@ -69,3 +69,21 @@ export function listingLocationSearch(
   if (filters.saleOnly) params.set("filter.saleOnly", "true");
   return params.size ? `?${params}` : "";
 }
+
+/** Resolve one owner code from a public catalogue URL. Invalid links fall back to browsing. */
+export function readCataloguePath(path: string) {
+  const match = /^\/(shop\/(brand|category|collection)|products)\/([^/]+)$/u.exec(path);
+  if (!match) return undefined;
+  try {
+    const code = decodeURIComponent(match[3]);
+    if (!code.trim() || code !== code.trim() || code === "." || code === ".." ||
+        /[/\\?#\u0000-\u001f\u007f]/u.test(code)) return undefined;
+    const target = match[2];
+    if (target === "brand" || target === "category" || target === "collection") {
+      return { target, code } as const;
+    }
+    return { target: "product", code } as const;
+  } catch {
+    return undefined;
+  }
+}

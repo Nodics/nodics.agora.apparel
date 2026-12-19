@@ -1,4 +1,4 @@
-import type { CmsComponentContract, CmsResolvedPageContract } from './cmsContract';
+import { componentLimits, type CmsComponentContract, type CmsResolvedPageContract } from './cmsContract';
 import type { AgoraRuntimeConfig } from '../runtime/config';
 
 export type WcmsExperienceTargetType = 'DEFAULT' | 'BRAND' | 'CATEGORY' | 'COLLECTION';
@@ -20,6 +20,8 @@ export interface ResolveWcmsExperienceInput {
 
 export interface WcmsExperienceResolvedComponent {
   readonly placementCode: string;
+  readonly slot: string;
+  readonly components: readonly WcmsExperienceResolvedComponent[];
   readonly componentCode: string;
   readonly rendererKey: string;
   readonly contractVersion: number;
@@ -65,9 +67,18 @@ function envelopeResult(value: unknown): unknown {
   throw new Error('WCMS Experience response does not contain result data');
 }
 
-function parseResolvedComponent(value: unknown): WcmsExperienceResolvedComponent {
+function parseResolvedComponent(
+  value: unknown, slot: string, budget: { count: number }, depth = 0, parentPlacement?: string,
+): WcmsExperienceResolvedComponent {
+  if (++budget.count > componentLimits.count || depth > componentLimits.depth)
+    throw new Error('WCMS Experience exceeds the storefront component bounds');
   const source = asRecord(value, 'WCMS Experience resolved component');
-  const placementCode = optionalString(source.placementCode);
+  const placementCode = parentPlacement ?? optionalString(source.placementCode);
+  const children = source.components === undefined ? [] : source.components;
+  if (!Array.isArray(children)) throw new Error('Invalid WCMS Experience children');
+  const childSlot = depth ? optionalString(source.slot) ?? slot : slot;
+  const version = source.contractVersion === undefined ? 1 : optionalNumber(source.contractVersion);
+  if (version !== 0 && version !== 1) throw new Error('Unsupported WCMS Experience version');
   const componentCode = optionalString(source.componentCode);
   const rendererKey = optionalString(source.rendererKey);
   if (!placementCode || !componentCode || !rendererKey) throw new Error('WCMS Experience component is missing renderer identity');
@@ -75,7 +86,9 @@ function parseResolvedComponent(value: unknown): WcmsExperienceResolvedComponent
     placementCode,
     componentCode,
     rendererKey,
-    contractVersion: optionalNumber(source.contractVersion) ?? 1,
+    slot: childSlot,
+    contractVersion: version,
+    components: Object.freeze(children.map(child => parseResolvedComponent(child, childSlot, budget, depth + 1, placementCode))),
     properties: source.properties && typeof source.properties === 'object' && !Array.isArray(source.properties)
       ? Object.freeze({ ...(source.properties as Record<string, unknown>) })
       : Object.freeze({}),
@@ -89,13 +102,12 @@ function parseResolvedComponent(value: unknown): WcmsExperienceResolvedComponent
 
 export function parseWcmsExperienceResolveResult(value: unknown): WcmsExperienceResolveResult {
   const source = asRecord(value, 'WCMS Experience resolve result');
-  const rawSlots = source.slots && typeof source.slots === 'object' && !Array.isArray(source.slots)
-    ? source.slots as Record<string, unknown>
-    : {};
-  const slots = Object.fromEntries(Object.entries(rawSlots).map(([slot, components]) => [
-    slot,
-    Array.isArray(components) ? Object.freeze(components.map(parseResolvedComponent)) : Object.freeze([]),
-  ]));
+  const rawSlots = asRecord(source.slots, 'WCMS Experience slots');
+  const budget = { count: 0 };
+  const slots = Object.fromEntries(Object.entries(rawSlots).map(([slot, components]) => {
+    if (!slot.trim() || !Array.isArray(components)) throw new Error('Invalid WCMS Experience slot');
+    return [slot, Object.freeze(components.map(item => parseResolvedComponent(item, slot, budget)))] as const;
+  }));
   return Object.freeze({
     site: optionalString(source.site) ?? '',
     pageType: optionalString(source.pageType) ?? '',
@@ -118,6 +130,7 @@ export async function resolveWcmsExperience(
   const controller = new AbortController();
   const timeout = globalThis.setTimeout(() => controller.abort(), input.timeoutMs);
   const abort = () => controller.abort();
+  if (input.signal?.aborted) abort();
   input.signal?.addEventListener('abort', abort, { once: true });
   try {
     const response = await fetchImplementation(endpoint(input.baseUrl), {
@@ -143,7 +156,10 @@ export async function resolveWcmsExperience(
       signal: controller.signal,
     });
     if (!response.ok) throw new WcmsExperienceDeliveryError(`WCMS Experience delivery returned HTTP ${response.status}`, response.status);
-    return parseWcmsExperienceResolveResult(envelopeResult(await response.json()));
+    const result = parseWcmsExperienceResolveResult(envelopeResult(await response.json()));
+    if (result.site !== input.site || result.pageType !== input.pageType)
+      throw new WcmsExperienceDeliveryError('WCMS Experience returned another site or page');
+    return result;
   } catch (error) {
     if (controller.signal.aborted) throw new WcmsExperienceDeliveryError('WCMS Experience delivery timed out');
     if (error instanceof WcmsExperienceDeliveryError) throw error;
@@ -152,18 +168,6 @@ export async function resolveWcmsExperience(
     globalThis.clearTimeout(timeout);
     input.signal?.removeEventListener('abort', abort);
   }
-}
-
-function normalizedRenderer(component: WcmsExperienceResolvedComponent): string {
-  if (component.rendererKey === 'agora.productListing.featuredCarousel') return 'agora.productListing';
-  return component.rendererKey;
-}
-
-function normalizedProperties(slot: string, component: WcmsExperienceResolvedComponent): Readonly<Record<string, unknown>> {
-  if (component.rendererKey === 'agora.productListing.featuredCarousel' || slot === 'featuredCarousel') {
-    return Object.freeze({ projectedProducts: component.properties });
-  }
-  return component.properties;
 }
 
 function cmsMedia(item: Readonly<Record<string, unknown>>, index: number) {
@@ -185,36 +189,24 @@ export function wcmsExperienceToCmsPage(
   config: Pick<AgoraRuntimeConfig, 'siteCode' | 'locale' | 'channel'>,
   path: string,
 ): CmsResolvedPageContract {
-  const byRenderer = new Map<string, CmsComponentContract>();
-  Object.entries(result.slots).forEach(([slot, components]) => {
-    components.forEach((component, index) => {
-      const renderer = normalizedRenderer(component);
-      const current = byRenderer.get(renderer);
-      const properties = normalizedProperties(slot, component);
-      const nextProperties = Object.freeze({
-        ...(current?.properties ?? {}),
-        ...properties,
-      });
-      const media = Object.freeze([
-        ...(current?.media ?? []),
-        ...component.media.map(cmsMedia),
-      ]);
-      byRenderer.set(renderer, Object.freeze({
-        code: current?.code ?? component.componentCode,
-        typeCode: current?.typeCode ?? `${renderer.replace(/[^A-Za-z0-9]/gu, '')}Type`,
-        active: true,
-        renderer,
-        rendererContractVersion: component.contractVersion,
-        rendererChannels: Object.freeze([config.channel]),
-        rendererDeprecated: false,
-        properties: nextProperties,
-        ...(media.length ? { media } : {}),
-        slot: current?.slot ?? slot,
-        index: current?.index ?? index,
-        components: Object.freeze([]),
-      }));
+  if (result.site !== config.siteCode || !['PRODUCT_LISTING', 'COLLECTION_INDEX'].includes(result.pageType))
+    throw new Error('Unexpected Apparel experience destination');
+  const pageRenderer = result.pageType === 'PRODUCT_LISTING' ? 'agora.productListing' : 'agora.collectionIndex';
+  // Preserve WCMS targeting and order even when the same renderer appears twice.
+  function convert(component: WcmsExperienceResolvedComponent, index: number): CmsComponentContract {
+    const renderer = component.rendererKey === 'agora.productListing.featuredCarousel'
+      ? 'agora.productRail' : component.rendererKey;
+    if (renderer !== 'agora.productRail' && renderer !== pageRenderer)
+      throw new Error('Unsupported Apparel experience renderer');
+    const media = Object.freeze(component.media.map(cmsMedia));
+    return Object.freeze({
+      code: component.componentCode, typeCode: renderer.replace(/[^A-Za-z0-9]/gu, '') + 'Type',
+      active: true, renderer, rendererContractVersion: component.contractVersion,
+      rendererChannels: Object.freeze([config.channel]), rendererDeprecated: false,
+      properties: component.properties, ...(media.length ? { media } : {}),
+      slot: component.slot, index, components: Object.freeze(component.components.map(convert)),
     });
-  });
+  }
   return Object.freeze({
     contractVersion: 0,
     site: result.site || config.siteCode,
@@ -228,7 +220,7 @@ export function wcmsExperienceToCmsPage(
       rendererContractVersion: 0,
       rendererChannels: Object.freeze([config.channel]),
       rendererDeprecated: false,
-      components: Object.freeze([...byRenderer.values()]),
+      components: Object.freeze(Object.values(result.slots).flatMap(items => items.map(convert))),
     }),
   });
 }

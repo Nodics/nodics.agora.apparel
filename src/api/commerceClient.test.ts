@@ -459,7 +459,7 @@ describe("commerceClient", () => {
 
     expect(response.methods[0]?.code).toBe("EXPRESS");
     expect(lastRequest().target).toBe(
-      "http://localhost:4350/nodics/fulfillmentCore/v0/shipping/methods",
+      "http://localhost:4350/nodics/fulfillmentCore/v0/shipping/methods?storeCode=agoraApparelStore",
     );
   });
 
@@ -482,7 +482,7 @@ describe("commerceClient", () => {
 
     expect(response.methods[0]?.code).toBe("DROP_OFF");
     expect(lastRequest().target).toBe(
-      "http://localhost:4350/nodics/fulfillmentCore/v0/returns/methods",
+      "http://localhost:4350/nodics/fulfillmentCore/v0/returns/methods?storeCode=agoraApparelStore",
     );
   });
 

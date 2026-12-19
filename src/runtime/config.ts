@@ -16,9 +16,6 @@ export interface AgoraRuntimeConfig {
   readonly locale: string;
   readonly currency: string;
   readonly requestTimeoutMs: number;
-  readonly customerAccessToken?: string;
-  readonly customerId?: string;
-  readonly customerEmail?: string;
 }
 
 const localStorefrontOrigin =
@@ -54,8 +51,4 @@ export const runtimeConfig: AgoraRuntimeConfig = Object.freeze({
   requestTimeoutMs: Number(
     import.meta.env.VITE_STOREFRONT_REQUEST_TIMEOUT_MS ?? 10000,
   ),
-  customerAccessToken:
-    import.meta.env.VITE_STOREFRONT_CUSTOMER_ACCESS_TOKEN || undefined,
-  customerId: import.meta.env.VITE_STOREFRONT_CUSTOMER_ID || undefined,
-  customerEmail: import.meta.env.VITE_STOREFRONT_CUSTOMER_EMAIL || undefined,
 });

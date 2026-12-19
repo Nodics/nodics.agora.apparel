@@ -237,18 +237,19 @@ export interface AgoraFooterGroup {
 }
 
 export interface AgoraFooterContent {
+  readonly guidance?: readonly { readonly id: string; readonly title: string; readonly text: string }[];
   readonly summary?: string;
   readonly contactEmail?: string;
   readonly groups: readonly AgoraFooterGroup[];
   readonly newsletter?: {
     readonly title?: string;
     readonly text?: string;
-    readonly placeholder?: string;
-    readonly buttonLabel?: string;
+    readonly path: string;
+    readonly buttonLabel: string;
   };
   readonly copyright?: string;
   readonly brandLabel?: string;
-  readonly legalLinks: readonly string[];
+  readonly legalLinks: readonly AgoraLinkAction[];
 }
 
 export interface AgoraHomeContent {
@@ -309,6 +310,28 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function string(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+/**
+ * Use the existing CMS link format. Legacy labels have no destination.
+ * Keep preference collection with the published owner and never submit an address here.
+ */
+function footerPath(value: unknown, guidance: NonNullable<AgoraFooterContent['guidance']>): string | undefined {
+  if (typeof value === 'string' && value.startsWith('#')) {
+    return guidance.some(item => item.id === value.slice(1)) ? value : undefined;
+  }
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') ||
+      value.includes(String.fromCharCode(92)) || /\s/.test(value)) return undefined;
+  return value;
+}
+
+function footerNewsletter(value: unknown, guidance: NonNullable<AgoraFooterContent['guidance']>): AgoraFooterContent['newsletter'] {
+  if (!isRecord(value)) return undefined;
+  const path = footerPath(value.path, guidance);
+  const buttonLabel = string(value.buttonLabel);
+  if (!path || !buttonLabel) return undefined;
+  return { path, buttonLabel, ...(string(value.title) ? {title:string(value.title)} : {}),
+    ...(string(value.text) ? {text:string(value.text)} : {}) };
 }
 
 function number(value: unknown): number | undefined {
@@ -620,6 +643,29 @@ function listingExperience(config: AgoraRuntimeConfig, componentValue: CmsCompon
   });
 }
 
+/** Preserves repeated and nested approved placements in resolver order after the page heading. */
+export function listingPlacements(page: CmsResolvedPageContract | undefined, config: AgoraRuntimeConfig) {
+  const result: Array<{ key: string; banner?: AgoraListingExperience; rail?: AgoraProductRailContent }> = [];
+  if (!page) return result;
+  const renderer = page.page.components.find(item => item.renderer === 'agora.productListing' || item.renderer === 'agora.collectionIndex')?.renderer;
+  const primary = page.page.components.find(item => item.renderer === renderer);
+  const visit = (item: CmsComponentContract, path: string) => {
+    if (!item.active || item.rendererDeprecated || !item.rendererChannels.includes(config.channel)) return;
+    const key = path + '/' + item.slot + '/' + item.index + '/' + item.code;
+    if (item.renderer === 'agora.productRail') {
+      const rail = productRailContent(item.properties);
+      if (rail?.heading) result.push({ key, rail });
+    } else if (item.renderer === renderer) {
+      const content = listingExperience(config, item);
+      if (content && item !== primary) result.push({ key, banner: content });
+      if (content?.projectedProducts?.heading) result.push({ key: key + '/products', rail: content.projectedProducts });
+    }
+    item.components.forEach(child => visit(child, key));
+  };
+  page.page.components.forEach(item => visit(item, ''));
+  return result;
+}
+
 export function agoraHomeContent(page: CmsResolvedPageContract | undefined, config: AgoraRuntimeConfig): AgoraHomeContent {
   const header = component(page, 'agora.header');
   const hero = component(page, 'agora.heroCarousel');
@@ -635,6 +681,14 @@ export function agoraHomeContent(page: CmsResolvedPageContract | undefined, conf
   const testimonials = component(page, 'agora.testimonialGrid');
   const gallery = component(page, 'agora.mediaGallery');
   const footer = component(page, 'agora.footer');
+  const topics = [...records(footer?.properties.legalLinks), footer?.properties.newsletter].flatMap(item => {
+    if (!isRecord(item)) return [];
+    const path = string(item.path);
+    const title = string(item.label) ?? string(item.buttonLabel);
+    const text = string(item.guidance);
+    return path && /^#footer-[a-z0-9-]+$/.test(path) && title && text ? [{id:path.slice(1), title, text}] : [];
+  });
+  const guidance = topics.filter(topic => topics.filter(item => item.id === topic.id).length === 1);
 
   return Object.freeze({
     header: Object.freeze({
@@ -733,15 +787,15 @@ export function agoraHomeContent(page: CmsResolvedPageContract | undefined, conf
         title: string(item.title) ?? '',
         links: Object.freeze(Array.isArray(item.links) ? item.links.filter((link): link is string => typeof link === 'string' && Boolean(link.trim())) : []),
       })).filter((item) => item.title)),
-      newsletter: isRecord(footer?.properties.newsletter) ? Object.freeze({
-        ...(string(footer?.properties.newsletter.title) ? { title: string(footer?.properties.newsletter.title) } : {}),
-        ...(string(footer?.properties.newsletter.text) ? { text: string(footer?.properties.newsletter.text) } : {}),
-        ...(string(footer?.properties.newsletter.placeholder) ? { placeholder: string(footer?.properties.newsletter.placeholder) } : {}),
-        ...(string(footer?.properties.newsletter.buttonLabel) ? { buttonLabel: string(footer?.properties.newsletter.buttonLabel) } : {}),
-      }) : undefined,
+      guidance,
+      newsletter: footerNewsletter(footer?.properties.newsletter, guidance),
       ...(string(footer?.properties.copyright) ? { copyright: string(footer?.properties.copyright) } : {}),
       ...(string(footer?.properties.brandLabel) ? { brandLabel: string(footer?.properties.brandLabel) } : {}),
-      legalLinks: Object.freeze(Array.isArray(footer?.properties.legalLinks) ? footer.properties.legalLinks.filter((link): link is string => typeof link === 'string' && Boolean(link.trim())) : []),
+      legalLinks: Object.freeze(Array.isArray(footer?.properties.legalLinks) ? footer.properties.legalLinks.flatMap((link:unknown) => {
+        const label = isRecord(link) ? string(link.label) : string(link);
+        const path = isRecord(link) ? footerPath(link.path, guidance) : undefined;
+        return label ? [{label,...(path ? {path} : {})}] : [];
+      }) : []),
     }),
   });
 }

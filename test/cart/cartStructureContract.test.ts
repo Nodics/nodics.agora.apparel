@@ -32,27 +32,20 @@ describe("cart and customer session contract", () => {
 
     expect(session.mode).toBe("localFallback");
     expect(session.accessToken).toBeUndefined();
-    expect(session.customerId).toBe("storefront-customer");
+    expect(session.customerId).toBe("");
   });
 
-  it("resolves runtime customer token without hardcoded customer credentials", () => {
-    const session = resolveAgoraCustomerSession(
-      {
-        ...config,
-        customerAccessToken: "runtime-customer-token",
-        customerEmail: "alex@example.com",
-        customerId: "customer-1",
-      },
-      { getItem: () => null },
-    );
-
-    expect(session.mode).toBe("guest");
-    expect(session.accessToken).toBe("runtime-customer-token");
-    expect(session.email).toBe("alex@example.com");
-    expect(session.customerId).toBe("customer-1");
+  it("ignores a build identity and fails closed on unscoped, guest or invalid storage", () => {
+    const legacy = { ...config, customerAccessToken: "shared", customerId: "shared", customerEmail: "old@test.invalid" };
+    for (const raw of [null, "null", "{", JSON.stringify({ mode: "guest", accessToken: "guest" }),
+      JSON.stringify({ mode: "authenticated", accessToken: "old", customerId: "old", email: "old@test.invalid" })]) {
+      expect(resolveAgoraCustomerSession(legacy, { getItem: () => raw })).toEqual({
+        mode: "localFallback", customerId: "", email: "",
+      });
+    }
   });
 
-  it("allows authenticated customer session storage to override runtime fallback", () => {
+  it("restores a complete individual sign-in only in its original context", () => {
     let stored = "";
     const storage = {
       getItem: () => stored,
@@ -69,11 +62,19 @@ describe("cart and customer session contract", () => {
         email: "stored@example.com",
       },
       storage,
+      config,
     );
     const session = resolveAgoraCustomerSession(config, storage);
 
     expect(session.mode).toBe("authenticated");
     expect(session.accessToken).toBe("stored-customer-token");
     expect(session.email).toBe("stored@example.com");
+    for (const key of ["enterpriseCode", "tenantCode", "storeCode", "siteCode", "salesChannelCode", "profileBaseUrl", "commerceBaseUrl"]) {
+      expect(resolveAgoraCustomerSession({ ...config, [key]: "other" }, storage).accessToken).toBeUndefined();
+    }
+    for (const edit of [{ mode: "guest" }, { customerId: "" }, { accessToken: [] }, { email: null }]) {
+      const raw = JSON.stringify({ ...JSON.parse(stored), ...edit });
+      expect(resolveAgoraCustomerSession(config, { getItem: () => raw }).accessToken).toBeUndefined();
+    }
   });
 });

@@ -1,5 +1,6 @@
 import { useCompactListing } from "../listing/useCompactListing";
 import {
+  readCataloguePath,
   readListingLocation,
   listingLocationSearch,
 } from "../listing/listingLocation";
@@ -65,6 +66,7 @@ import {
 } from "../api/engagementClient";
 import {
   authenticateCustomer,
+  browserSessionRequest,
   customerAccessToken,
 } from "../api/profileClient";
 import {
@@ -82,7 +84,6 @@ import {
   normalizeShippingOptions,
   paymentOption,
   type PaymentOption,
-  shippingOptions,
   type ShippingOption,
 } from "../checkout/checkoutOptions";
 import {
@@ -97,6 +98,7 @@ import {
 } from "../checkout/checkoutValidation";
 import {
   agoraHomeContent,
+  listingPlacements,
   EMPTY_AGORA_HOME_CONTENT,
   type AgoraCollectionTile,
   type AgoraLinkAction,
@@ -112,6 +114,7 @@ import {
 } from "../cms/wcmsExperienceClient";
 import { productAvailabilityLabel } from "../commerce/availabilityPresentation";
 import { productBrandLabel } from "../commerce/productPresentation";
+import { ShopperReviews } from "../components/ShopperReviews";
 import { ProductCarousel } from "../components/ProductCarousel";
 import { ProductCardView } from "../components/ProductCardView";
 import {
@@ -123,6 +126,9 @@ import {
   type ProductListingLayout,
 } from "../components/ProductListingControls";
 import {
+  agoraCustomerSessionFallback,
+  browserProof,
+  usesProfileCookies,
   clearAgoraCustomerSession,
   resolveAgoraCustomerSession,
   saveAgoraCustomerSession,
@@ -149,6 +155,11 @@ import {
   refundMethodOptions,
   submitLifecycleRequest,
 } from "../order/orderLifecycle";
+import { CustomerAddresses } from "../customer/CustomerAddresses";
+import { CustomerAccountName } from "../customer/CustomerAccountName";
+import { GuestPurchase } from "../customer/GuestPurchase";
+import { CustomerRecovery } from "../customer/CustomerRecovery";
+import { CustomerRegistration } from "../customer/CustomerRegistration";
 import { runtimeConfig } from "../runtime/config";
 
 type View =
@@ -272,7 +283,9 @@ const LEGACY_AGORA_CATALOGUE_CODES: Readonly<Record<string, string>> =
   });
 
 const canonicalAgoraCatalogueCode = function (code: string): string {
-  return LEGACY_AGORA_CATALOGUE_CODES[code] ?? code;
+  return Object.prototype.hasOwnProperty.call(LEGACY_AGORA_CATALOGUE_CODES, code)
+    ? LEGACY_AGORA_CATALOGUE_CODES[code]
+    : code;
 };
 
 const routeStateFromLocation = function (rootCollectionCode = ""): RouteState {
@@ -369,47 +382,28 @@ const routeStateFromLocation = function (rootCollectionCode = ""): RouteState {
       query,
     };
   }
-  if (path.startsWith("/shop/brand/"))
-    return {
-      view: "plp",
-      collectionCode: rootCollectionCode,
-      searchCode: decodeURIComponent(path.slice("/shop/brand/".length)),
-      searchContext: "brand",
-      query,
-    };
-  if (path.startsWith("/shop/category/")) {
-    const code = canonicalAgoraCatalogueCode(
-      decodeURIComponent(path.slice("/shop/category/".length)),
-    );
-    return {
-      view: "plp",
-      collectionCode: code,
-      searchCode: code,
-      searchContext: "category",
-      query,
-    };
-  }
-  if (path.startsWith("/shop/collection/")) {
-    const code = canonicalAgoraCatalogueCode(
-      decodeURIComponent(path.slice("/shop/collection/".length)),
-    );
-    return {
-      view: "plp",
-      collectionCode: code,
-      searchCode: code,
-      searchContext: "collection",
-      query,
-    };
-  }
-  if (path.startsWith("/products/"))
+  const destination = readCataloguePath(path);
+  if (destination?.target === "product")
     return {
       view: "pdp",
       collectionCode: rootCollectionCode,
       searchCode: rootCollectionCode,
       searchContext: "collection",
       query: "",
-      productSlug: decodeURIComponent(path.slice("/products/".length)),
+      productSlug: destination.code,
     };
+  if (destination) {
+    const code = destination.target === "brand"
+      ? destination.code
+      : canonicalAgoraCatalogueCode(destination.code);
+    return {
+      view: "plp",
+      collectionCode: destination.target === "brand" ? rootCollectionCode : code,
+      searchCode: code,
+      searchContext: destination.target,
+      query,
+    };
+  }
   return {
     view: "home",
     collectionCode: rootCollectionCode,
@@ -721,23 +715,7 @@ export function StorefrontPage() {
   >([]);
   const [returnMethodOptions, setReturnMethodOptions] = useState<
     ReturnMethodResponse["methods"]
-  >([
-    {
-      code: "PICKUP",
-      label: "Pickup",
-      promise: "Carrier pickup after approval",
-    },
-    {
-      code: "DROP_OFF",
-      label: "Drop-off",
-      promise: "Drop at approved carrier location",
-    },
-    {
-      code: "STORE_RETURN",
-      label: "Store return",
-      promise: "Bring the item to store",
-    },
-  ]);
+  >([]);
   const savedAccountCart = (session: CustomerSession) => {
     if (!session.accessToken || !session.customerId) return undefined;
     try {
@@ -793,6 +771,7 @@ export function StorefrontPage() {
   const [publicReviews, setPublicReviews] = useState<readonly PublicReview[]>(
     [],
   );
+  const reviewRequest = useRef(0);
   const [reviewStatus, setReviewStatus] = useState<string>();
   const [lifecycleStatus, setLifecycleStatus] = useState<string>();
   const [lifecyclePreview, setLifecyclePreview] =
@@ -804,8 +783,8 @@ export function StorefrontPage() {
     loginId: initialCustomerSession.email,
     password: "",
   });
-  const [checkoutForm, setCheckoutForm] = useState({
-    email: customerSession.email,
+  const emptyCheckout = {
+    email: "",
     firstName: "",
     lastName: "",
     phone: "",
@@ -815,16 +794,19 @@ export function StorefrontPage() {
     region: "",
     postalCode: "",
     country: "AE",
-    shippingMethod: "STANDARD",
+    shippingMethod: "",
     paymentMethod: "CARD",
     cardName: "",
     cardLast4: "4242",
-    couponCode: readCheckoutCouponCode(),
-  });
+    couponCode: "",
+  };
+  const [checkoutForm, setCheckoutForm] = useState(() => ({
+    ...emptyCheckout, email: customerSession.email, couponCode: readCheckoutCouponCode(),
+  }));
   const [lifecycleForm, setLifecycleForm] = useState({
     reasonCode: "CUSTOMER_CHANGED_MIND",
     quantity: "1",
-    returnMethod: "PICKUP",
+    returnMethod: "",
     refundMethod: "ORIGINAL_PAYMENT",
     replacementProductCode: "",
     preferredResolution: "SHIP_REPLACEMENT",
@@ -834,8 +816,8 @@ export function StorefrontPage() {
   });
   const [error, setError] = useState<string>();
   const [cmsPage, setCmsPage] = useState<CmsResolvedPageContract>();
-  const [cmsExperiencePage, setCmsExperiencePage] =
-    useState<CmsResolvedPageContract>();
+  const [experienceReply, setExperienceReply] =
+    useState<{ target: string; page: CmsResolvedPageContract }>();
   const [cmsStatus, setCmsStatus] = useState<string>();
   const [cmsUnavailable, setCmsUnavailable] = useState(false);
   const [activeMegaMenuCode, setActiveMegaMenuCode] = useState<string>();
@@ -978,6 +960,10 @@ export function StorefrontPage() {
         : EMPTY_AGORA_HOME_CONTENT,
     [cmsPage],
   );
+  // CMS can fill the root collection after the listing resolves. Only a changed target needs a new read.
+  const { targetType, targetCode } = experienceTargetForRoute(view, searchContext, searchCode);
+  const experienceTarget = JSON.stringify([view, targetType, targetCode]);
+  const cmsExperiencePage = experienceReply?.target === experienceTarget ? experienceReply.page : undefined;
   const experienceContent = useMemo(
     () =>
       cmsExperiencePage
@@ -1059,6 +1045,7 @@ export function StorefrontPage() {
       signal: controller.signal,
     })
       .then((page) => {
+        if (controller.signal.aborted) return;
         setCmsPage(page);
         setCmsStatus(undefined);
       })
@@ -1078,20 +1065,17 @@ export function StorefrontPage() {
   }, [cmsPath]);
 
   useEffect(() => {
+    setExperienceReply(undefined);
     const pageType = experiencePageTypeForView(view);
-    if (!pageType) {
-      setCmsExperiencePage(undefined);
-      return undefined;
-    }
+    if (!pageType) return undefined;
     const controller = new AbortController();
-    const target = experienceTargetForRoute(view, searchContext, searchCode);
     void resolveWcmsExperience({
       baseUrl: runtimeConfig.wcmsExperienceBaseUrl ?? runtimeConfig.cmsBaseUrl,
       enterpriseCode: runtimeConfig.enterpriseCode,
       site: runtimeConfig.siteCode,
       pageType,
-      targetType: target.targetType,
-      targetCode: target.targetCode,
+      targetType,
+      targetCode,
       locale: runtimeConfig.locale,
       channel: runtimeConfig.channel,
       device: experienceDevice(),
@@ -1099,15 +1083,16 @@ export function StorefrontPage() {
       signal: controller.signal,
     })
       .then((result) => {
-        setCmsExperiencePage(
-          wcmsExperienceToCmsPage(result, runtimeConfig, cmsPath),
-        );
+        if (!controller.signal.aborted) setExperienceReply({
+          target: experienceTarget,
+          page: wcmsExperienceToCmsPage(result, runtimeConfig, cmsPath),
+        });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setCmsExperiencePage(undefined);
+        if (!controller.signal.aborted) setExperienceReply(undefined);
       });
     return () => controller.abort();
-  }, [cmsPath, searchCode, searchContext, view]);
+  }, [cmsPath, experienceTarget, targetType, targetCode, view]);
 
   useEffect(() => {
     if (!rootCollectionCode || collectionCode) return;
@@ -1350,8 +1335,10 @@ export function StorefrontPage() {
     let active = true;
     void listReturnMethods(runtimeConfig)
       .then((response) => {
-        if (active && response.methods.length)
-          setReturnMethodOptions(response.methods);
+        if (!active) return;
+        if (!Array.isArray(response?.methods)) return;
+        setReturnMethodOptions(response.methods);
+        setLifecycleForm(current => ({ ...current, returnMethod: response.methods[0]?.code ?? "" }));
       })
       .catch(() => undefined);
     return () => {
@@ -1795,14 +1782,39 @@ export function StorefrontPage() {
     setConfirmation(undefined);
   };
 
-  const signIn = async () => {
+  const [canResume, setCanResume] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const authLock = useRef(false);
+  useEffect(() => {
+    let active = true;
+    if (accountPanelOpen && !customerSession.accessToken) {
+      void browserProof(runtimeConfig).then(value => { if (active) setCanResume(Boolean(value)); });
+    }
+    return () => { active = false; };
+  }, [accountPanelOpen, customerSession.accessToken]);
+
+  const signIn = async (resume = false, proof?: string) => {
+    if (authLock.current) return;
+    authLock.current = true;
+    setAuthBusy(true);
     setAuthStatus("Signing in…");
     setError(undefined);
     try {
-      const response = await authenticateCustomer(runtimeConfig, authForm);
+      const secure = usesProfileCookies(runtimeConfig);
+      const [handle, key, extra] = proof?.split(":") ?? [];
+      if (proof !== undefined && (!secure || !handle?.endsWith(".guest.invalid") || !key || extra !== undefined))
+        throw new Error("Check your private purchase code.");
+      const response = resume
+        ? await browserSessionRequest(runtimeConfig,"restore",{},await browserProof(runtimeConfig))
+        : secure ? await browserSessionRequest(runtimeConfig,"authenticate",proof ? {loginId:handle,password:key} : authForm)
+          : await authenticateCustomer(runtimeConfig, authForm);
+      if (secure && (!response.loginId || !response.authToken || response.refreshToken))
+        throw new Error("Please sign in again to continue.");
+      if (secure) await browserProof(runtimeConfig,true);
       const accessToken = customerAccessToken(response);
       if (!accessToken)
         throw new Error("Customer authentication returned no access token");
+      const guest = response.loginId?.endsWith(".guest.invalid");
       const nextSession: CustomerSession = {
         accessToken,
         mode: "authenticated",
@@ -1811,7 +1823,7 @@ export function StorefrontPage() {
           response.code ||
           response.loginId ||
           authForm.loginId,
-        email: response.email || authForm.loginId,
+        guest, email: guest ? "" : response.email || response.loginId || authForm.loginId,
       };
       const retainedCart = savedAccountCart(nextSession);
       backendCartCodeRef.current = retainedCart;
@@ -1820,9 +1832,10 @@ export function StorefrontPage() {
       saveAgoraCustomerSession(nextSession);
       setCustomerSession(nextSession);
       setCheckoutForm((current) => ({ ...current, email: nextSession.email }));
-      setAuthStatus(`Signed in as ${nextSession.email}`);
-      if (!retainedCart) await syncLocalCartToBackend(nextSession);
-      await loadCouponWallet(nextSession);
+      setAuthForm({ loginId: nextSession.email, password: "" });
+      setAuthStatus(guest ? "Guest purchase opened" : `Signed in as ${nextSession.email}`);
+      if (!retainedCart && (!guest || cart.entries.length)) await syncLocalCartToBackend(nextSession);
+      if (!guest) await loadCouponWallet(nextSession);
     } catch (nextError) {
       setAuthStatus(undefined);
       setError(
@@ -1830,10 +1843,29 @@ export function StorefrontPage() {
           ? nextError.message
           : "Customer sign-in failed",
       );
+    } finally {
+      authLock.current = false;
+      setAuthBusy(false);
+      setCanResume(false);
     }
   };
 
-  const signOut = () => {
+  const signOut = async () => {
+    if (authLock.current) return;
+    authLock.current = true;
+    setAuthBusy(true);
+    let confirmed = !usesProfileCookies(runtimeConfig);
+    if (!confirmed) {
+      const csrf = await browserProof(runtimeConfig);
+      if (csrf) {
+        try {
+          await browserSessionRequest(runtimeConfig,"logout",{},csrf);
+          confirmed = true;
+        } catch { /* Always clear the local shopper. */ }
+      }
+    }
+    authLock.current = false;
+    setAuthBusy(false);
     cart.clear();
     backendCartCodeRef.current = undefined;
     try {
@@ -1844,10 +1876,8 @@ export function StorefrontPage() {
       /* Storage may be blocked. */
     }
     clearAgoraCustomerSession();
-    const nextSession = resolveAgoraCustomerSession({
-      ...runtimeConfig,
-      customerAccessToken: undefined,
-    });
+    const nextSession = agoraCustomerSessionFallback;
+    setAuthForm({ loginId: "", password: "" });
     resetCustomerOrders(nextSession);
     setCustomerSession(nextSession);
     setBackendCartCode(undefined);
@@ -1859,10 +1889,10 @@ export function StorefrontPage() {
     setDigitalEntitlements([]);
     setRevealedCouponTokens({});
     saveCheckoutCouponCode("");
-    setCheckoutForm((current) => ({ ...current, couponCode: "" }));
+    setCheckoutForm(emptyCheckout);
     setDigitalWalletStatus(undefined);
     setSyncStatus("Local cart fallback; signed out");
-    setAuthStatus("Signed out");
+    setAuthStatus(confirmed ? "Signed out" : "Signed out here. Profile could not confirm that the browser session ended.");
   };
 
   const editAccountEntry = (
@@ -1900,12 +1930,16 @@ export function StorefrontPage() {
   };
 
   const loadProductReviews = async (productCode: string) => {
+    const sequence = ++reviewRequest.current;
+    setReviewAggregate(undefined);
+    setPublicReviews([]);
     setReviewStatus("Loading reviews…");
     try {
       const [aggregate, page] = await Promise.all([
         getReviewAggregate(runtimeConfig, productCode),
         listPublishedReviews(runtimeConfig, productCode),
       ]);
+      if (sequence !== reviewRequest.current) return;
       setReviewAggregate(aggregate);
       setPublicReviews(page.items);
       setReviewStatus(
@@ -1914,6 +1948,7 @@ export function StorefrontPage() {
           : "No published reviews yet.",
       );
     } catch {
+      if (sequence !== reviewRequest.current) return;
       setReviewAggregate(undefined);
       setPublicReviews([]);
       setReviewStatus(
@@ -2248,10 +2283,9 @@ export function StorefrontPage() {
     homeRailProducts,
     homeContent.bestSelling.pageSize ?? 4,
   );
-  const projectedListingProducts = selectedHomeProducts(
-    productListingContent?.projectedProducts?.productCodes,
-    homeRailProducts,
-    productListingContent?.projectedProducts?.pageSize ?? 8,
+  const placements = useMemo(
+    () => listingPlacements(cmsExperiencePage, runtimeConfig),
+    [cmsExperiencePage],
   );
   const collections = homeContent.collections;
   const selectedShippingOption = requiresPhysicalDelivery ? shippingMethodOptions.find((method) =>
@@ -2764,7 +2798,7 @@ export function StorefrontPage() {
   const lifecycleInput = () => ({
     reasonCode: lifecycleForm.reasonCode,
     quantity: lifecycleForm.quantity,
-    returnMethod: lifecycleForm.returnMethod,
+    ...(lifecycleForm.returnMethod && { returnMethod: lifecycleForm.returnMethod }),
     refundMethod: lifecycleForm.refundMethod,
     replacementProductCode: lifecycleForm.replacementProductCode,
     preferredResolution: lifecycleForm.preferredResolution,
@@ -2968,15 +3002,9 @@ export function StorefrontPage() {
             {homeContent.footer.newsletter.text ? (
               <p>{homeContent.footer.newsletter.text}</p>
             ) : null}
-            <form onSubmit={(event) => event.preventDefault()}>
-              <input
-                aria-label="Newsletter email"
-                placeholder={homeContent.footer.newsletter?.placeholder}
-              />
-              <button type="submit">
-                {homeContent.footer.newsletter?.buttonLabel}
-              </button>
-            </form>
+            <a href={homeContent.footer.newsletter.path}>
+              {homeContent.footer.newsletter.buttonLabel}
+            </a>
           </section>
         ) : null}
         <section className="storefront-footer-legal">
@@ -2986,10 +3014,20 @@ export function StorefrontPage() {
           {homeContent.footer.brandLabel ? (
             <span>{homeContent.footer.brandLabel}</span>
           ) : null}
-          {homeContent.footer.legalLinks.map((link) => (
-            <span key={link}>{link}</span>
-          ))}
+          {homeContent.footer.legalLinks.map((link) =>
+            link.path ? (
+              <a key={link.label} href={link.path}>{link.label}</a>
+            ) : (
+              <span key={link.label}>{link.label}</span>
+            ),
+          )}
         </section>
+        {homeContent.footer.guidance?.map(topic => (
+          <section key={topic.id} id={topic.id} tabIndex={-1} className="storefront-footer-guidance">
+            <h3>{topic.title}</h3>
+            <p>{topic.text}</p>
+          </section>
+        ))}
       </footer>
     );
   };
@@ -3213,6 +3251,67 @@ export function StorefrontPage() {
     );
   }
 
+  function renderPlacements(fallback?: NonNullable<typeof productListingContent>["projectedProducts"]) {
+    const sections: ReturnType<typeof listingPlacements> = placements.length || !fallback
+      ? placements : [{ key: "published-default", rail: fallback }];
+    return sections.map(({ key, banner, rail }) => {
+      if (banner) return (
+        <section key={key} className="plp-hero">
+          <div className="plp-hero-copy">
+            {banner.eyebrow && <p className="eyebrow">{banner.eyebrow}</p>}
+            {banner.heading && <h2>{banner.heading}</h2>}
+            {banner.summary && <p>{banner.summary}</p>}
+            {renderActionButton(banner.primaryAction)}
+            {renderActionButton(banner.secondaryAction)}
+          </div>
+          {banner.heroMedia?.image && <img alt={banner.heroMedia.alt ?? ""} src={banner.heroMedia.image} />}
+        </section>
+      );
+      if (!rail?.heading) return null;
+      const selected = selectedHomeProducts(rail.productCodes, homeRailProducts, rail.pageSize ?? 8);
+      return selected.length ? (
+            <section key={key}
+              className="plp-projected-products"
+              aria-label={
+                rail.ariaLabel ??
+                rail.heading
+              }
+            >
+              <div className="plp-projected-header">
+                <div>
+                  {rail.eyebrow ? (
+                    <p className="eyebrow">
+                      {rail.eyebrow}
+                    </p>
+                  ) : null}
+                  <h2>{rail.heading}</h2>
+                  {rail.summary ? (
+                    <p>{rail.summary}</p>
+                  ) : null}
+                </div>
+              </div>
+              <ProductCarousel
+                ariaLabel={
+                  rail.ariaLabel ??
+                  rail.heading
+                }
+                compareProductCodes={compareProductCodes}
+                direction={rail.direction}
+                labels={storefrontLabels}
+                onAdd={addToCart}
+                onCompare={toggleCompare}
+                onOpen={openProduct}
+                onQuickAdd={openQuickAdd}
+                onQuickView={openQuickView}
+                onWishlist={toggleWishlist}
+                products={selected}
+                wishlistProductCodes={wishlistProductCodes}
+              />
+            </section>
+      ) : null;
+    });
+  }
+
   return (
     <main className="agora-shell">
       <aside
@@ -3368,6 +3467,7 @@ export function StorefrontPage() {
         <section className="account-drawer" aria-label="Customer session">
           {customerSession.accessToken ? (
             <>
+              {customerSession.guest ? <h2>Guest purchase</h2> : <>
               <div>
                 <p className="eyebrow">Customer account</p>
                 <h2>Signed in as {customerSession.email}</h2>
@@ -3375,9 +3475,27 @@ export function StorefrontPage() {
                   Manage your saved items, cart, and orders from your account.
                 </p>
               </div>
+              <CustomerAddresses
+                key={JSON.stringify(["addresses", runtimeConfig.tenantCode, runtimeConfig.enterpriseCode, customerSession.customerId])}
+                config={runtimeConfig}
+                token={customerSession.accessToken}
+                select={address => {
+                  setCheckoutForm(current => ({...current, line1:address.addressLine1, line2:"", city:address.city,
+                    region:address.state, postalCode:address.postalCode, country:address.countryCode, shippingMethod:""}));
+                  setCheckoutStep("customer");
+                  setAccountPanelOpen(false);
+                }}
+              />
+              <CustomerRecovery config={runtimeConfig} token={customerSession.accessToken} />
+              <CustomerAccountName
+                key={JSON.stringify([runtimeConfig.tenantCode, runtimeConfig.enterpriseCode, customerSession.customerId])}
+                config={runtimeConfig}
+                token={customerSession.accessToken}
+              />
               <button onClick={openCouponWallet} type="button">
                 My coupons
               </button>
+              </>}
               <button
                 className="secondary"
                 onClick={() => {
@@ -3392,46 +3510,59 @@ export function StorefrontPage() {
                 My orders
               </button>
 
-              <button className="secondary" onClick={signOut} type="button">
+              <button className="secondary" disabled={authBusy} onClick={signOut} type="button">
                 Sign out
               </button>
             </>
           ) : (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                void signIn();
+            <CustomerRegistration
+              config={runtimeConfig}
+              onReturn={(loginId, message) => {
+                setAuthForm({ loginId, password: "" });
+                setAuthStatus(message);
               }}
             >
-              <label>
-                Customer email
-                <input
-                  aria-label="Customer email"
-                  onChange={(event) =>
-                    setAuthForm((current) => ({
-                      ...current,
-                      loginId: event.target.value,
-                    }))
-                  }
-                  value={authForm.loginId}
-                />
-              </label>
-              <label>
-                Password
-                <input
-                  aria-label="Customer password"
-                  onChange={(event) =>
-                    setAuthForm((current) => ({
-                      ...current,
-                      password: event.target.value,
-                    }))
-                  }
-                  type="password"
-                  value={authForm.password}
-                />
-              </label>
-              <button type="submit">Sign in</button>
-            </form>
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void signIn();
+                }}
+              >
+                <label>
+                  Customer email
+                  <input
+                    aria-label="Customer email"
+                    onChange={(event) =>
+                      setAuthForm((current) => ({
+                        ...current,
+                        loginId: event.target.value,
+                      }))
+                    }
+                    value={authForm.loginId}
+                  />
+                </label>
+                <label>
+                  Password
+                  <input
+                    aria-label="Customer password"
+                    onChange={(event) =>
+                      setAuthForm((current) => ({
+                        ...current,
+                        password: event.target.value,
+                      }))
+                    }
+                    type="password"
+                    value={authForm.password}
+                  />
+                </label>
+                <button type="submit" disabled={authBusy}>Sign in</button>
+                {canResume && <button type="button" disabled={authBusy} onClick={() => void signIn(true)}>
+                  Resume my session
+                </button>}
+              </form>
+              <GuestPurchase config={runtimeConfig} busy={authBusy} enter={proof => void signIn(false, proof)} />
+              <CustomerRecovery config={runtimeConfig} />
+            </CustomerRegistration>
           )}
           {authStatus ? <p role="status">{authStatus}</p> : null}
         </section>
@@ -3733,6 +3864,15 @@ export function StorefrontPage() {
                   ) : (
                     <p>{reviewStatus ?? "Loading reviews…"}</p>
                   )}
+                  {customerSession.mode === "authenticated" && customerSession.accessToken ? (
+                    <ShopperReviews
+                      key={JSON.stringify([selected.productCode, customerSession.customerId])}
+                      config={runtimeConfig}
+                      product={selected.productCode}
+                      token={customerSession.accessToken}
+                      refresh={() => void loadProductReviews(selected.productCode)}
+                    />
+                  ) : null}
                   {publicReviews.length ? (
                     <div className="review-list" aria-label="Published reviews">
                       {publicReviews.map((review) => (
@@ -5206,6 +5346,7 @@ export function StorefrontPage() {
               </div>
             ) : null}
           </section>
+          {renderPlacements(collectionIndexContent?.projectedProducts)}
           {collectionIndexContent?.highlights?.length ? (
             <section
               className="collection-index-highlights"
@@ -5331,47 +5472,7 @@ export function StorefrontPage() {
               </div>
             ) : null}
           </section>
-          {projectedListingProducts.length &&
-          productListingContent?.projectedProducts?.heading ? (
-            <section
-              className="plp-projected-products"
-              aria-label={
-                productListingContent.projectedProducts.ariaLabel ??
-                productListingContent.projectedProducts.heading
-              }
-            >
-              <div className="plp-projected-header">
-                <div>
-                  {productListingContent.projectedProducts.eyebrow ? (
-                    <p className="eyebrow">
-                      {productListingContent.projectedProducts.eyebrow}
-                    </p>
-                  ) : null}
-                  <h2>{productListingContent.projectedProducts.heading}</h2>
-                  {productListingContent.projectedProducts.summary ? (
-                    <p>{productListingContent.projectedProducts.summary}</p>
-                  ) : null}
-                </div>
-              </div>
-              <ProductCarousel
-                ariaLabel={
-                  productListingContent.projectedProducts.ariaLabel ??
-                  productListingContent.projectedProducts.heading
-                }
-                compareProductCodes={compareProductCodes}
-                direction={productListingContent.projectedProducts.direction}
-                labels={storefrontLabels}
-                onAdd={addToCart}
-                onCompare={toggleCompare}
-                onOpen={openProduct}
-                onQuickAdd={openQuickAdd}
-                onQuickView={openQuickView}
-                onWishlist={toggleWishlist}
-                products={projectedListingProducts}
-                wishlistProductCodes={wishlistProductCodes}
-              />
-            </section>
-          ) : null}
+          {renderPlacements(productListingContent?.projectedProducts)}
           <form
             className="plp-search"
             role="search"

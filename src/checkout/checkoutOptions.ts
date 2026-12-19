@@ -13,12 +13,6 @@ export type PaymentOption = Readonly<
   | { code: 'CASH_ON_DELIVERY'; label: string; collectionMode: 'NONE' }
 >;
 
-export const shippingOptions: readonly ShippingOption[] = Object.freeze([
-  { code: 'STANDARD', label: 'Standard', price: 0, currency: 'USD', promise: '3-5 business days', requiresAddress: true, returnEligible: true },
-  { code: 'EXPRESS', label: 'Express', price: 12, currency: 'USD', promise: '1-2 business days', requiresAddress: true, returnEligible: true },
-  { code: 'STORE_PICKUP', label: 'Store Pickup', price: 0, currency: 'USD', promise: 'Ready when fulfilled', requiresAddress: false, returnEligible: true },
-]);
-
 /** Accepts only backend-declared methods this renderer can prepare. */
 export function normalizePaymentOptions(input: unknown): readonly PaymentOption[] {
   if (!Array.isArray(input) || input.length > 16) return [];
@@ -44,14 +38,6 @@ export function normalizeShippingOptions(methods?: readonly Partial<ShippingOpti
     returnEligible: method.returnEligible ?? true,
   })).filter((method) => method.code && method.label);
   return normalized.filter((method) => /^[A-Z]{3}$/.test(method.currency));
-}
-
-export function shippingPrice(code: string, options: readonly ShippingOption[] = shippingOptions) {
-  return shippingOption(code, options).price;
-}
-
-export function shippingOption(code: string, options: readonly ShippingOption[] = shippingOptions) {
-  return options.find((option) => option.code === code) ?? options[0] ?? shippingOptions[0];
 }
 
 export function paymentOption(code: string, options: readonly PaymentOption[]) {

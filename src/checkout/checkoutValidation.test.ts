@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { normalizePaymentOptions, shippingOptions, type PaymentOption } from './checkoutOptions';
+import { normalizePaymentOptions, type ShippingOption, type PaymentOption } from './checkoutOptions';
 import { formatQuotedAmount, paymentProviderToken, validateCheckoutSnapshot } from './checkoutValidation';
+
+const shippingOptions: readonly ShippingOption[] = Object.freeze([
+  { code: 'STANDARD', label: 'Standard', price: 0, currency: 'USD', promise: '3-5 business days', requiresAddress: true, returnEligible: true },
+  { code: 'EXPRESS', label: 'Express', price: 12, currency: 'USD', promise: '1-2 business days', requiresAddress: true, returnEligible: true },
+  { code: 'STORE_PICKUP', label: 'Store Pickup', price: 0, currency: 'USD', promise: 'Ready when fulfilled', requiresAddress: false, returnEligible: true },
+]);
 
 const card = { code: 'CARD', label: 'Card', collectionMode: 'OFFLINE_CARD_TEST' } as const;
 const cash = { code: 'CASH_ON_DELIVERY', label: 'Cash on Delivery', collectionMode: 'NONE' } as const;

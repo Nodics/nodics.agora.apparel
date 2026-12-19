@@ -35,3 +35,7 @@ CMS-importable documentation belong to their backend documentation owners.
 Link to that canonical content rather than copying it here. Before retiring or
 moving guidance, preserve its technical detail and update all references;
 historical test statements are not current acceptance evidence.
+
+Keep [customer registration](README.md#customer-registration) with Profile.
+Use the existing HTTPS inputs, expose no key material in browser assets and
+never infer permission from a selected application, origin or stored basket.

@@ -8450,3 +8450,12 @@ body,
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.storefront-footer-guidance {
+  grid-column: 1 / -1;
+  max-width: 65ch;
+  scroll-margin-block: 2rem;
+}
+.storefront-footer-guidance:not(:target) {
+  display: none;
+}

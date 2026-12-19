@@ -222,6 +222,9 @@ function componentMedia(
   );
 }
 
+/** Shared bounds for published CMS and Experience trees in this storefront. */
+export const componentLimits = Object.freeze({ depth: 10, count: 200 });
+
 function components(
   value: unknown,
   depth = 0,
@@ -229,12 +232,12 @@ function components(
 ): readonly CmsComponentContract[] {
   if (!Array.isArray(value))
     throw new Error("CMS response components must be an array");
-  if (depth > 10)
+  if (value.length && depth > componentLimits.depth)
     throw new Error("CMS component graph exceeds the Agora depth limit");
   return Object.freeze(
     value.map((item, index) => {
       budget.count += 1;
-      if (budget.count > 200)
+      if (budget.count > componentLimits.count)
         throw new Error("CMS component graph exceeds the Agora size limit");
       if (!isRecord(item) || !isRecord(item.properties))
         throw new Error(`CMS component ${index} is invalid`);

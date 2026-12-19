@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { listingLocationSearch, readListingLocation } from "./listingLocation";
+import { listingLocationSearch, readCataloguePath, readListingLocation } from "./listingLocation";
 
 describe("listing route persistence", () => {
   it("round-trips applied filters, sorting and page without losing the route category", () => {
@@ -41,5 +41,19 @@ describe("listing route persistence", () => {
     expect(result.sortCode).toBe("recommended");
     expect(result.filters.priceMin).toBe("");
     expect(result.filters.priceMax).toBe("");
+  });
+});
+
+describe("authored catalogue links", () => {
+  it.each(["brand", "category", "collection"])("retains the %s target and decodes once", (target) => {
+    expect(readCataloguePath(`/shop/${target}/Spring%20Edit`)).toEqual({ target, code: "Spring Edit" });
+  });
+  it("keeps a product slug distinct from a listing", () => {
+    expect(readCataloguePath("/products/linen-wrap")).toEqual({ target: "product", code: "linen-wrap" });
+  });
+  it.each(["/products/%ZZ", "/shop/category/%E0%A4", "/shop/brand/%20",
+    "/shop/collection/a%2Fb", "/shop/category/a/b", "/products/%00", "/products/%2E%2E",
+    "/shop/brand/a%5Cb", "/shop/unrecognized/a"])("ignores an invalid link %s", (path) => {
+    expect(readCataloguePath(path)).toBeUndefined();
   });
 });

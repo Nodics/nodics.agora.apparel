@@ -674,6 +674,8 @@ export function listShippingMethods(config: AgoraRuntimeConfig) {
   return request<ShippingMethodResponse>(
     config,
     "/nodics/fulfillmentCore/v0/shipping/methods",
+    {},
+    { storeCode: config.storeCode },
   );
 }
 
@@ -681,6 +683,8 @@ export function listReturnMethods(config: AgoraRuntimeConfig) {
   return request<ReturnMethodResponse>(
     config,
     "/nodics/fulfillmentCore/v0/returns/methods",
+    {},
+    { storeCode: config.storeCode },
   );
 }
 

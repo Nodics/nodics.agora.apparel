@@ -1,10 +1,18 @@
+// @vitest-environment-options {"url":"https://store.example.test/"}
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  browserSessionRequest,
+  customerRecovery,
+  requestGuestProof,
   authenticateCustomer,
+  customerSignupAvailability,
+  registerCustomer,
   customerAccessToken,
   profileUrl,
 } from "./profileClient";
+import { webcrypto } from "node:crypto";
+import { browserProof, resolveAgoraCustomerSession, saveAgoraCustomerSession } from "../customer/customerSession";
 import type { AgoraRuntimeConfig } from "../runtime/config";
 
 const config: AgoraRuntimeConfig = {
@@ -42,6 +50,89 @@ function lastRequest() {
 describe("profileClient", () => {
   beforeEach(() => {
     vi.stubGlobal("fetch", vi.fn());
+  });
+
+  it("binds session recovery to this Store and the current rotating cookie", async () => {
+    const secure = { ...config, profileBaseUrl: "https://store.example.test:4300" };
+    vi.stubGlobal("crypto", webcrypto);
+    const csrf = "a".repeat(43);
+    try {
+      document.cookie = "nodics_customer_csrf=" + csrf + "; Secure; Path=/";
+      expect(await browserProof(secure)).toBeUndefined();
+      expect(await browserProof(secure, true)).toBe(csrf);
+      saveAgoraCustomerSession({ mode:"authenticated", customerId:"customer", email:"shopper", accessToken:"private" }, localStorage, secure);
+      expect(localStorage.getItem("nodics.storefront.customerSession")).toMatch(/^[a-f0-9]{64}$/);
+      expect(resolveAgoraCustomerSession(secure).mode).toBe("localFallback");
+      expect(await browserProof({...secure, storeCode:"other"})).toBeUndefined();
+      expect(await browserProof({...secure, enterpriseCode:"other"})).toBeUndefined();
+      expect(() => browserSessionRequest(config,"restore",{},csrf)).toThrow();
+      expect(() => browserSessionRequest(secure,"restore",{})).toThrow();
+      vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ result:{authToken:"refreshed"} }));
+      await browserSessionRequest(secure,"restore",{},await browserProof(secure));
+      expect(lastRequest().target).toMatch(/browser\/restore$/);
+      expect(lastRequest().options.credentials).toBe("include");
+      expect(new Headers(lastRequest().options.headers).get("x-csrf-token")).toBe(csrf);
+      document.cookie = "nodics_customer_csrf=" + "b".repeat(43) + "; Secure; Path=/";
+      expect(await browserProof(secure)).toBeUndefined();
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      document.cookie = "nodics_customer_csrf=; Secure; Path=/; Max-Age=0";
+      localStorage.removeItem("nodics.storefront.customerSession");
+    }
+  });
+
+  it("keeps recovery enrollment signed and redeems only through the private HTTPS body", async () => {
+    const secure = { ...config, profileBaseUrl: "https://profile.example" };
+    const proof = {loginId:"shopper", password:"new-password", recoveryCode:"private-factor"};
+    await expect(customerRecovery(config, proof)).rejects.toThrow();
+    expect(fetch).not.toHaveBeenCalled();
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({result:{available:true}}))
+      .mockResolvedValueOnce(jsonResponse({result:{passwordChanged:true}}));
+    expect(await customerRecovery(secure,{action:"INSPECT"},"signed")).toEqual({available:true});
+    expect(lastRequest().target).toMatch(/account\/recovery$/);
+    expect(new Headers(lastRequest().options.headers).get("Authorization")).toBe("Bearer signed");
+    expect(await customerRecovery(secure,proof)).toEqual({passwordChanged:true});
+    expect(lastRequest().target).toMatch(/browser\/recover$/);
+    expect(new Headers(lastRequest().options.headers).has("Authorization")).toBe(false);
+    expect(lastRequest().options).toMatchObject({credentials:"omit",cache:"no-store",redirect:"error",body:JSON.stringify(proof)});
+  });
+
+  it("requests a guest identity only for the selected Store and refuses an incomplete proof",async()=>{
+    const secure = { ...config, profileBaseUrl:"https://profile.example" };
+    await expect(requestGuestProof(config)).rejects.toThrow();
+    expect(fetch).not.toHaveBeenCalled();
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({result:{guestProof:"opaque:secret"}}))
+      .mockResolvedValueOnce(jsonResponse({result:{guestProof:"incomplete"}}));
+    expect(await requestGuestProof(secure)).toBe("opaque:secret");
+    expect(lastRequest().target).toMatch(/browser\/guest$/);
+    expect(lastRequest().options).toMatchObject({credentials:"omit",cache:"no-store",redirect:"error"});
+    expect(JSON.parse(String(lastRequest().options.body))).toEqual({storeCode:config.storeCode,consent:true});
+    await expect(requestGuestProof(secure)).rejects.toThrow();
+  });
+
+  it("checks only this site and submits just the three form fields once", async () => {
+    const secure = { ...config, profileBaseUrl: "https://profile.example" };
+    const offer = { available: true, minimumPasswordCharacters: 10, maximumPasswordCharacters: 80 };
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ result: offer }))
+      .mockResolvedValueOnce(jsonResponse({ result: { registered: true } }));
+    expect(await customerSignupAvailability(secure)).toEqual(offer);
+    expect(lastRequest().options.body).toEqual("{}");
+    expect(lastRequest().target).toMatch(/registration-availability$/);
+    const form = { name: "Shopper", email: "a@example.test", password: " example password " };
+    const input = { ...form, applicationCode: "spoof", userGroups: ["admin"] };
+    expect(await registerCustomer(secure, input)).toBe(true);
+    expect(lastRequest().target).toMatch(/browser\/register$/);
+    expect(lastRequest().options).toMatchObject({ credentials: "omit", cache: "no-store", redirect: "error" });
+    expect(JSON.parse(String(lastRequest().options.body))).toEqual(form);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("hides an unconfirmed offer and refuses cleartext", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ available: true }));
+    expect(await customerSignupAvailability({ ...config, profileBaseUrl: "https://profile.example" })).toBeUndefined();
+    expect(await customerSignupAvailability(config)).toBeUndefined();
+    expect(await customerSignupAvailability({ ...config, profileBaseUrl: "http://profile.example" })).toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   afterEach(() => {
