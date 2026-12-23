@@ -31,6 +31,7 @@ export interface ProductActionLabels {
   readonly wishlisted?: string;
 }
 
+/** Select the card presentation for the current product. */
 export function ProductCardView({
   labels,
   product,

@@ -11,12 +11,13 @@ import {
   apparelVariantForSelection,
 } from './apparelOptions';
 
-const DEFAULT_APPAREL_ACTION_LABELS = Object.freeze({
+const DEFAULT_APPAREL_ACTION_LABELS = {
   availableColors: 'Available colors',
   availableSizes: 'Available sizes',
   selectColorPrefix: 'Select',
-});
+} as const;
 
+/** Display an Apparel product with its current visual and variant options. */
 export function ApparelProductCardView(props: ProductCardViewProps) {
   const labels = { ...DEFAULT_APPAREL_ACTION_LABELS, ...props.labels };
   const [selectedVariantCode, setSelectedVariantCode] = useState(props.product.defaultVariantCode ?? props.product.variantCodes?.[0]);

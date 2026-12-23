@@ -267,20 +267,19 @@ const experienceDevice = function (): string {
   return "desktop";
 };
 
-const LEGACY_AGORA_CATALOGUE_CODES: Readonly<Record<string, string>> =
-  Object.freeze({
-    agoraAccessories: "agoraWomenAccessories",
-    agoraBestSelling: "agoraWomen",
-    agoraBottoms: "agoraWomen",
-    agoraCrossbodyBags: "agoraWomenBags",
-    agoraDresses: "agoraWomenDresses",
-    agoraMenLayers: "agoraMen",
-    agoraOuterwear: "agoraWomenTops",
-    agoraPromotion: "agoraSale",
-    agoraShoes: "agoraWomenAccessories",
-    agoraShoulderBags: "agoraWomenBags",
-    agoraSunglasses: "agoraWomenAccessories",
-  });
+const LEGACY_AGORA_CATALOGUE_CODES: Readonly<Record<string, string>> = {
+  agoraAccessories: "agoraWomenAccessories",
+  agoraBestSelling: "agoraWomen",
+  agoraBottoms: "agoraWomen",
+  agoraCrossbodyBags: "agoraWomenBags",
+  agoraDresses: "agoraWomenDresses",
+  agoraMenLayers: "agoraMen",
+  agoraOuterwear: "agoraWomenTops",
+  agoraPromotion: "agoraSale",
+  agoraShoes: "agoraWomenAccessories",
+  agoraShoulderBags: "agoraWomenBags",
+  agoraSunglasses: "agoraWomenAccessories",
+};
 
 const canonicalAgoraCatalogueCode = function (code: string): string {
   return Object.prototype.hasOwnProperty.call(LEGACY_AGORA_CATALOGUE_CODES, code)
@@ -631,6 +630,7 @@ function NodicsBrand({
   );
 }
 
+/** Compose the storefront page from published content and shopper state. */
 export function StorefrontPage() {
   const initialCustomerSession = useMemo(
     () => resolveAgoraCustomerSession(runtimeConfig),
@@ -2522,23 +2522,22 @@ export function StorefrontPage() {
       : 0;
   };
 
-  const listingFilterGroups: readonly ProductFilterOptionGroup[] =
-    Object.freeze([
-      {
-        key: "categories",
-        label: "Product Categories",
-        options: categoryOptions,
-      },
-      { key: "sizes", label: "Size", options: sizeOptions },
-      { key: "colors", label: "Color", options: colorOptions },
-      { key: "brands", label: "Brand", options: brands },
-      { key: "collections", label: "Collection", options: collectionOptions },
-      {
-        key: "availability",
-        label: "Availability",
-        options: availabilityOptions,
-      },
-    ]);
+  const listingFilterGroups: readonly ProductFilterOptionGroup[] = [
+    {
+      key: "categories",
+      label: "Product Categories",
+      options: categoryOptions,
+    },
+    { key: "sizes", label: "Size", options: sizeOptions },
+    { key: "colors", label: "Color", options: colorOptions },
+    { key: "brands", label: "Brand", options: brands },
+    { key: "collections", label: "Collection", options: collectionOptions },
+    {
+      key: "availability",
+      label: "Availability",
+      options: availabilityOptions,
+    },
+  ];
   const searchFacetsText = facetEntries.length
     ? facetEntries
         .map(

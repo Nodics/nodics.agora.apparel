@@ -185,6 +185,7 @@ async function request<T>(
   }
 }
 
+/** Read the published rating summary for the displayed product. */
 export function getReviewAggregate(
   config: AgoraRuntimeConfig,
   productCode: string,
@@ -196,6 +197,7 @@ export function getReviewAggregate(
   );
 }
 
+/** Request customer reviews available for public display. */
 export function listPublishedReviews(
   config: AgoraRuntimeConfig,
   productCode: string,

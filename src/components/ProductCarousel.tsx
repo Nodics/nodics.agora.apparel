@@ -20,6 +20,7 @@ export interface ProductCarouselProps {
   readonly wishlistProductCodes: readonly string[];
 }
 
+/** Present a scrollable collection of product cards. */
 export function ProductCarousel({
   ariaLabel,
   compareProductCodes,

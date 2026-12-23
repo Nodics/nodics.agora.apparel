@@ -336,6 +336,7 @@ export class CommerceRequestError extends Error {
   }
 }
 
+/** Build a Commerce request URL from the configured endpoint and query values. */
 export function commerceUrl(
   config: AgoraRuntimeConfig,
   path: string,
@@ -397,6 +398,7 @@ async function request<T>(
   }
 }
 
+/** Request a page of products for the current storefront. */
 export function listProducts(
   config: AgoraRuntimeConfig,
   input: {
@@ -431,6 +433,7 @@ export function listProducts(
   );
 }
 
+/** Retrieve one product for the shopper’s selected catalogue. */
 export function getProduct(config: AgoraRuntimeConfig, productCode: string) {
   return request<{
     readonly product: ProductDetail;
@@ -443,6 +446,7 @@ export function getProduct(config: AgoraRuntimeConfig, productCode: string) {
   );
 }
 
+/** Request a new basket in the current storefront context. */
 export async function createCart(config: AgoraRuntimeConfig, accessToken: string) {
   const opened = await request<CartResponse>(config, "/nodics/cart/v0/carts", {
     method: "POST",
@@ -460,6 +464,7 @@ export async function createCart(config: AgoraRuntimeConfig, accessToken: string
   return opened;
 }
 
+/** Read the basket identified by the current shopping session. */
 export function readCart(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -482,6 +487,7 @@ async function basketCommand<T>(config: AgoraRuntimeConfig, path: string, option
   }
 }
 
+/** Add a selected item to the shopper’s basket. */
 export function addCartEntry(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -505,6 +511,7 @@ export function addCartEntry(
   );
 }
 
+/** Submit changes to an existing basket line. */
 export function updateCartEntry(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -524,6 +531,7 @@ export function updateCartEntry(
   );
 }
 
+/** Request removal of a selected basket line. */
 export function removeCartEntry(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -542,6 +550,7 @@ export function removeCartEntry(
   );
 }
 
+/** Ask Cart to calculate the basket using current pricing. */
 export function calculateCart(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -563,6 +572,7 @@ export function calculateCart(
   );
 }
 
+/** Read saved products for the current customer. */
 export function readShoppingList(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -576,6 +586,7 @@ export function readShoppingList(
   );
 }
 
+/** Save the selected product to the customer’s list. */
 export function addShoppingListEntry(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -597,6 +608,7 @@ export function addShoppingListEntry(
   );
 }
 
+/** Remove the selected product from the customer’s saved list. */
 export function removeShoppingListEntry(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -614,6 +626,7 @@ export function removeShoppingListEntry(
   );
 }
 
+/** Request a discount preview without applying the code. */
 export function previewPromotion(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -636,6 +649,7 @@ export function previewPromotion(
   );
 }
 
+/** Apply a promotion to the selected basket. */
 export function applyPromotion(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -659,6 +673,7 @@ export function applyPromotion(
   );
 }
 
+/** Request shipping choices available for the current checkout. */
 export function listShippingMethods(config: AgoraRuntimeConfig) {
   return request<ShippingMethodResponse>(
     config,
@@ -668,6 +683,7 @@ export function listShippingMethods(config: AgoraRuntimeConfig) {
   );
 }
 
+/** Read return options for the selected purchase. */
 export function listReturnMethods(config: AgoraRuntimeConfig) {
   return request<ReturnMethodResponse>(
     config,
@@ -677,6 +693,7 @@ export function listReturnMethods(config: AgoraRuntimeConfig) {
   );
 }
 
+/** Retrieve payment methods eligible for the current basket. */
 export function listCheckoutPaymentMethods(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -689,6 +706,7 @@ export function listCheckoutPaymentMethods(
   );
 }
 
+/** Submit the reviewed basket and checkout selections for placement. */
 export function placeCheckout(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -718,6 +736,7 @@ export function placeCheckout(
   });
 }
 
+/** Read one order under the signed-in customer’s access. */
 export function readCustomerOrder(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -730,6 +749,7 @@ export function readCustomerOrder(
   );
 }
 
+/** Request the current customer’s order history. */
 export function listCustomerOrders(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -741,6 +761,7 @@ export function listCustomerOrders(
   );
 }
 
+/** List digital rights granted to the customer. */
 export function listDigitalEntitlements(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -752,6 +773,7 @@ export function listDigitalEntitlements(
   );
 }
 
+/** Request disclosure of a selected digital entitlement. */
 export function revealDigitalEntitlement(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -768,6 +790,7 @@ export function revealDigitalEntitlement(
   );
 }
 
+/** Preview the effect of an order service request. */
 export function previewOrderLifecycleRequest(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -786,6 +809,7 @@ export function previewOrderLifecycleRequest(
   );
 }
 
+/** Submit a service request against the selected customer order. */
 export function createOrderLifecycleRequest(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -807,6 +831,7 @@ export function createOrderLifecycleRequest(
   );
 }
 
+/** Retrieve existing service requests for the customer order. */
 export function listOrderLifecycleRequests(
   config: AgoraRuntimeConfig,
   accessToken: string,

@@ -1,6 +1,6 @@
 import type { ProductCard } from '../api/commerceClient';
 
-const availabilityLabels: Readonly<Record<string, string>> = Object.freeze({
+const availabilityLabels: Readonly<Record<string, string>> = {
   AVAILABLE: 'Available',
   BACKORDER: 'Available soon',
   BACK_ORDER: 'Available soon',
@@ -14,7 +14,7 @@ const availabilityLabels: Readonly<Record<string, string>> = Object.freeze({
   PREORDER: 'Pre-order',
   PRE_ORDER: 'Pre-order',
   UNAVAILABLE: 'Not available',
-});
+};
 
 const normalizeAvailabilityStatus = (status?: string): string | undefined => {
   if (!status) return undefined;
@@ -27,6 +27,7 @@ const humanizeAvailabilityStatus = (status: string): string => status
   .replaceAll(/[-_]+/g, ' ')
   .replaceAll(/\b\w/g, (character) => character.toUpperCase());
 
+/** Describe current availability for the shopper. */
 export const productAvailabilityLabel = (product: Pick<ProductCard, 'availability'>): string => {
   const normalizedStatus = normalizeAvailabilityStatus(product.availability?.status);
   if (normalizedStatus && availabilityLabels[normalizedStatus]) return availabilityLabels[normalizedStatus];

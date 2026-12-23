@@ -11,6 +11,7 @@ export interface CustomerAuthenticationResponse {
   readonly email?: string;
 }
 
+/** Build the customer Profile URL from the configured receiver. */
 export function profileUrl(config: AgoraRuntimeConfig, path: string) {
   return new URL(path, config.profileBaseUrl);
 }
@@ -57,7 +58,9 @@ async function request<T>(config: AgoraRuntimeConfig, path: string, options: Req
 
 /** Use Profile's customer-only cookie path. The browser sends the refresh cookie only to Profile. */
 export function browserSessionRequest(config: AgoraRuntimeConfig, action: 'logout', body: object, csrf: string): Promise<true>;
+/** Return the authenticated customer session after login or restoration. */
 export function browserSessionRequest(config: AgoraRuntimeConfig, action: 'authenticate'|'restore', body: object, csrf?: string): Promise<CustomerAuthenticationResponse>;
+/** Send the selected cookie-based session operation and check the Profile response. */
 export function browserSessionRequest(config: AgoraRuntimeConfig, action: 'authenticate'|'restore'|'logout',
   body: object, csrf?: string) {
   if (window.location.protocol !== 'https:' || new URL(config.profileBaseUrl).protocol !== 'https:' ||
@@ -77,6 +80,7 @@ export function browserSessionRequest(config: AgoraRuntimeConfig, action: 'authe
   });
 }
 
+/** Submit customer credentials for storefront access. */
 export function authenticateCustomer(
   config: AgoraRuntimeConfig,
   credentials: { readonly loginId: string; readonly password: string },
@@ -91,6 +95,7 @@ export function authenticateCustomer(
   );
 }
 
+/** Resolve the access token used for signed customer requests. */
 export function customerAccessToken(response: CustomerAuthenticationResponse) {
   return response.authToken || response.accessToken;
 }
@@ -112,6 +117,7 @@ function signupRequest<T>(config: AgoraRuntimeConfig, operation: 'register' | 'r
   });
 }
 
+/** Read registration availability before displaying the sign-up form. */
 export async function customerSignupAvailability(config: AgoraRuntimeConfig) {
   try {
     const form = await signupRequest<SignupAvailability>(config, 'registration-availability', {});
@@ -124,6 +130,7 @@ export async function customerSignupAvailability(config: AgoraRuntimeConfig) {
   return undefined;
 }
 
+/** Send the completed customer enrollment to Profile. */
 export async function registerCustomer(config: AgoraRuntimeConfig, form: { name: string; email: string; password: string }) {
   const { name, email, password } = form;
   try {
@@ -142,6 +149,7 @@ export interface AccountName {
   version: string;
 }
 
+/** Choose the shopper name displayed in the account menu. */
 export async function accountName(config: AgoraRuntimeConfig, token: string, edit?: AccountName): Promise<AccountName> {
   if (!token || new URL(config.profileBaseUrl).protocol !== 'https:' || window.location.protocol !== 'https:') {
     throw new Error('Account changes need a secure sign-in.');

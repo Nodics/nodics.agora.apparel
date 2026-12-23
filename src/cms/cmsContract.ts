@@ -272,6 +272,7 @@ function components(
   );
 }
 
+/** Validate a resolved storefront page before rendering its components. */
 export function parseCmsResolvedPage(value: unknown): CmsResolvedPageContract {
   if (!isRecord(value) || value.contractVersion !== 0 || !isRecord(value.page))
     throw new Error("CMS returned an incompatible page contract");

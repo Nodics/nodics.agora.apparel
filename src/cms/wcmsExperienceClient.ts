@@ -102,6 +102,7 @@ function parseResolvedComponent(
   });
 }
 
+/** Check the experience payload returned by WCMS. */
 export function parseWcmsExperienceResolveResult(value: unknown): WcmsExperienceResolveResult {
   const source = asRecord(value, 'WCMS Experience resolve result');
   const rawSlots = asRecord(source.slots, 'WCMS Experience slots');
@@ -125,6 +126,7 @@ function endpoint(baseUrl: string): URL {
   return new URL(`${origin.toString().replace(/\/$/u, '')}/nodics/wcmsExperience/v0/delivery/resolve`);
 }
 
+/** Request the configured experience for this storefront. */
 export async function resolveWcmsExperience(
   input: ResolveWcmsExperienceInput,
   fetchImplementation: typeof fetch = fetch,
@@ -186,6 +188,7 @@ function cmsMedia(item: Readonly<Record<string, unknown>>, index: number) {
   });
 }
 
+/** Convert the resolved experience into the page model used by the storefront. */
 export function wcmsExperienceToCmsPage(
   result: WcmsExperienceResolveResult,
   config: Pick<AgoraRuntimeConfig, 'siteCode' | 'locale' | 'channel'>,

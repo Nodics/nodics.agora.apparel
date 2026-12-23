@@ -73,7 +73,7 @@ type ProductFilterDrawerProps = {
   readonly optionLabel: (key: ProductFilterKey, value: string) => string;
 };
 
-const defaultLayoutOptions = Object.freeze([
+const defaultLayoutOptions = [
   { code: "list", label: "List view", dots: [1, 2, 3, 4, 5, 6] },
   { code: "grid-2", label: "Two products per row", dots: [1, 2, 3, 4] },
   { code: "grid-3", label: "Three products per row", dots: [1, 2, 3, 4, 5, 6] },
@@ -87,14 +87,14 @@ const defaultLayoutOptions = Object.freeze([
     label: "Five products per row",
     dots: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
   },
-] as const);
+] as const;
 
-const defaultSortOptions = Object.freeze([
+const defaultSortOptions = [
   { code: "recommended", label: "Best selling" },
   { code: "name-asc", label: "Name A-Z" },
   { code: "price-asc", label: "Price low to high" },
   { code: "price-desc", label: "Price high to low" },
-]);
+] as const;
 
 const isProductListingLayout = function (
   value: string,
@@ -150,6 +150,7 @@ const fallbackDrawerGroups = function (
   ];
 };
 
+/** Offer sorting and display controls for the product list. */
 export function ProductListingToolbar({
   compact = false,
   activeFilterCount,
@@ -268,6 +269,7 @@ export function ProductListingToolbar({
   );
 }
 
+/** Edit the filters used to narrow catalogue results. */
 export function ProductFilterDrawer({
   configuration,
   filters,

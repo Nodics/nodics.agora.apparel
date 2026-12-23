@@ -75,6 +75,7 @@ export function formatQuotedAmount(value: string | undefined): string | undefine
   return `${whole.replace(/^0+(?=\d)/, '')}.${digits}`;
 }
 
+/** Return a test token only for offline card collection with four valid digits. */
 export function paymentProviderToken(option: PaymentOption | undefined, cardLast4: string) {
   if (option?.collectionMode === 'OFFLINE_CARD_TEST' && /^\d{4}$/.test(cardLast4)) {
     return `tok_test_storefront_${cardLast4}`;

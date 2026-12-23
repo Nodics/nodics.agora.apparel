@@ -26,6 +26,7 @@ export class CmsPageDeliveryError extends Error {
   }
 }
 
+/** Fetch a CMS page for the current storefront route. */
 export async function resolveCmsPage(
   input: ResolveCmsPageInput,
   fetchImplementation: typeof fetch = fetch,

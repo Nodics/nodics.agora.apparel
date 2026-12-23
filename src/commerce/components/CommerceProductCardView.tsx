@@ -5,7 +5,7 @@ import { runtimeConfig } from '../../runtime/config';
 import { productAvailabilityLabel } from '../availabilityPresentation';
 import { productBrandLabel } from '../productPresentation';
 
-const DEFAULT_PRODUCT_ACTION_LABELS = Object.freeze({
+const DEFAULT_PRODUCT_ACTION_LABELS = {
   addToCart: 'Add to cart',
   addToWishlist: 'Add to wishlist',
   compare: 'Compare',
@@ -17,8 +17,9 @@ const DEFAULT_PRODUCT_ACTION_LABELS = Object.freeze({
   viewDetailsPrefix: 'View details for',
   wishlist: 'Wishlist',
   wishlisted: 'Wishlisted',
-});
+} as const;
 
+/** Render the shared Commerce product summary and shopper actions. */
 export function CommerceProductCardView({
   labels,
   product,

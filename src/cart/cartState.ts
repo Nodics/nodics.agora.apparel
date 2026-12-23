@@ -10,6 +10,7 @@ export interface LocalCartEntry {
   readonly price?: ProductCard["price"];
 }
 
+/** Separate local cart lines by encoded product and variant identifiers. */
 export const cartEntryKey = (
   entry: Pick<LocalCartEntry, "productCode" | "variantCode">,
 ) =>
@@ -53,6 +54,7 @@ function restoreEntries(storageKey?: string): readonly LocalCartEntry[] {
   }
 }
 
+/** Restore and edit local basket entries, respecting storage ownership. */
 export function useLocalCart(storageKey?: string, ownsStorage: () => boolean = () => true) {
   const [entries, setEntries] = useState<readonly LocalCartEntry[]>(() =>
     restoreEntries(storageKey),

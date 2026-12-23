@@ -5,6 +5,7 @@ function subscribe(onChange: () => void) {
   return () => window.removeEventListener("resize", onChange);
 }
 
+/** Track whether product results should use the compact layout. */
 export function useCompactListing() {
   return useSyncExternalStore(
     subscribe,

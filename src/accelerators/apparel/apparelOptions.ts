@@ -4,7 +4,7 @@ import { productImageUrl, productVisualUrl } from '../../media/productVisual';
 type ApparelProduct = ProductCard | ProductDetail | undefined;
 type ApparelOption = NonNullable<NonNullable<ProductCard['apparel']>['options']>[number];
 
-const nonDisplaySizes = Object.freeze(['ONE', 'ONE_SIZE']);
+const nonDisplaySizes = ['ONE', 'ONE_SIZE'];
 
 export const apparelSwatchPalette: Readonly<Record<string, string>> = Object.freeze({
   amber: '#c78120',
@@ -21,14 +21,17 @@ export const apparelSwatchPalette: Readonly<Record<string, string>> = Object.fre
   sand: '#d8c6a4'
 });
 
+/** Resolve a readable label for an Apparel attribute. */
 export const apparelDisplayLabel = function (value: string | undefined): string {
   return value ? value.replace(/[-_]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()) : '';
 };
 
+/** Read the color identifier associated with a variant option. */
 export const apparelOptionColourCode = function (option: Pick<ApparelOption, 'colourCode' | 'colorCode'>): string | undefined {
   return option.colourCode ?? option.colorCode;
 };
 
+/** Collect available color choices from the supplied product. */
 export const apparelColorOptions = function (product: ApparelProduct) {
   const options = new Map<string, { readonly code: string; readonly label: string; readonly value: string }>();
   (product?.apparel?.options ?? []).forEach((option) => {
@@ -43,6 +46,7 @@ export const apparelColorOptions = function (product: ApparelProduct) {
   return Array.from(options.values());
 };
 
+/** Resolve size choices for the current product selection. */
 export const apparelSizeOptions = function (product: ApparelProduct, colourCode?: string) {
   const sizes = new Set<string>();
   (product?.apparel?.options ?? []).forEach((option) => {
@@ -53,16 +57,19 @@ export const apparelSizeOptions = function (product: ApparelProduct, colourCode?
   return Array.from(sizes);
 };
 
+/** Choose a starting variant for the product view. */
 export const apparelInitialVariantCode = function (product: ApparelProduct): string | undefined {
   return product?.defaultVariantCode ?? product?.variantCodes?.[0] ?? product?.apparel?.options?.find((option) => option.variantCode)?.variantCode;
 };
 
+/** Find the product option matching a variant identifier. */
 export const apparelOptionForVariant = function (product: ApparelProduct, variantCode?: string): ApparelOption | undefined {
   const options = product?.apparel?.options ?? [];
   if (!options.length) return undefined;
   return options.find((option) => option.variantCode === variantCode) ?? options.find((option) => option.variantCode === apparelInitialVariantCode(product)) ?? options[0];
 };
 
+/** Derive the current color and size from a variant. */
 export const apparelSelectionForVariant = function (product: ApparelProduct, variantCode?: string) {
   const option = apparelOptionForVariant(product, variantCode);
   return {
@@ -72,6 +79,7 @@ export const apparelSelectionForVariant = function (product: ApparelProduct, var
   };
 };
 
+/** Resolve the variant matching the shopper’s option selection. */
 export const apparelVariantForSelection = function (product: ApparelProduct, colourCode?: string, sizeCode?: string): string | undefined {
   return (product?.apparel?.options ?? []).find((option) => {
     if (colourCode && apparelOptionColourCode(option) !== colourCode) return false;
@@ -80,6 +88,7 @@ export const apparelVariantForSelection = function (product: ApparelProduct, col
   })?.variantCode ?? apparelInitialVariantCode(product);
 };
 
+/** Select the image associated with the current variant. */
 export const apparelImageUrlForVariant = function (product: ProductCard, variantCode: string | undefined, mediaBaseUrl?: string): string | undefined {
   const selection = apparelSelectionForVariant(product, variantCode);
   const colourCode = selection.colourCode?.toLowerCase();

@@ -1,5 +1,6 @@
 import type { MediaDescriptor, ProductCard } from '../api/commerceClient';
 
+/** Build a public delivery URL for a referenced Media asset. */
 export function mediaDeliveryUrl(mediaBaseUrl: string, mediaCode: string): string {
   const baseUrl = mediaBaseUrl.endsWith('/') ? mediaBaseUrl.slice(0, -1) : mediaBaseUrl;
   return `${baseUrl}/nodics/media/v0/content/${encodeURIComponent(mediaCode)}`;
@@ -12,6 +13,7 @@ function absoluteMediaUrl(candidate: string, mediaBaseUrl?: string): string {
   return `${baseUrl}${candidate}`;
 }
 
+/** Resolve the visual selected for a product view. */
 export function productVisualUrl(candidate: unknown, mediaBaseUrl?: string): string | undefined {
   if (typeof candidate === 'object' && candidate !== null && !Array.isArray(candidate)) {
     const media = candidate as MediaDescriptor;
@@ -29,16 +31,19 @@ export function productVisualUrl(candidate: unknown, mediaBaseUrl?: string): str
   return undefined;
 }
 
+/** Choose the primary product image for a card. */
 export function productImageUrl(product: ProductCard, mediaBaseUrl?: string): string | undefined {
   return productVisualUrl(product.media?.primary, mediaBaseUrl);
 }
 
+/** Select the alternate visual used on hover. */
 export function productHoverImageUrl(product: ProductCard, primaryImageUrl?: string, mediaBaseUrl?: string): string | undefined {
   const secondaryImage = productVisualUrl(product.media?.secondary, mediaBaseUrl);
   if (secondaryImage && secondaryImage !== primaryImageUrl) return secondaryImage;
   return productGalleryUrls(product, mediaBaseUrl).find((candidate) => candidate !== primaryImageUrl);
 }
 
+/** Collect the available gallery images for a product. */
 export function productGalleryUrls(product: ProductCard, mediaBaseUrl?: string): readonly string[] {
   const declaredGallery = (product.media?.gallery ?? [])
     .map((item) => productVisualUrl(item, mediaBaseUrl))
@@ -48,10 +53,12 @@ export function productGalleryUrls(product: ProductCard, mediaBaseUrl?: string):
   return primaryImage ? [primaryImage] : [];
 }
 
+/** Resolve the selected gallery image for display. */
 export function productGalleryImageUrl(product: ProductCard, candidate: unknown, mediaBaseUrl?: string): string | undefined {
   return productVisualUrl(candidate, mediaBaseUrl) ?? productImageUrl(product, mediaBaseUrl);
 }
 
+/** Render an accessible substitute when no product visual is available. */
 export function ProductMediaPlaceholder({
   label,
   product,

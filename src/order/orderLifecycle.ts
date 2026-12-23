@@ -24,6 +24,7 @@ export const lifecycleFormGuidance: Readonly<Record<OrderLifecycleRequestType, s
   APPEAL: 'Choose a request to preview its appeal process. To submit an appeal, choose the reason and explain the rejection or delay.',
 });
 
+/** Resolve the reason submitted for an order service action. */
 export function lifecycleReason(type: OrderLifecycleRequestType) {
   return lifecycleReasonOptions[type][0];
 }
@@ -47,6 +48,7 @@ export function hasAppealEvidence(input: LifecycleRequestInput) {
     input.reasonCode && lifecycleReasonOptions.APPEAL.includes(input.reasonCode));
 }
 
+/** Build the service request from the order and shopper’s choices. */
 export function lifecyclePayload(
   orderCode: string,
   requestType: OrderLifecycleRequestType,
@@ -76,6 +78,7 @@ export function lifecyclePayload(
   };
 }
 
+/** Request a preview of the selected order action. */
 export async function previewLifecycleRequest(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -95,6 +98,7 @@ export async function previewLifecycleRequest(
   return previewOrderLifecycleRequest(config, accessToken, orderCode, lifecyclePayload(orderCode, requestType, input));
 }
 
+/** Send the confirmed service request to the order owner. */
 export async function submitLifecycleRequest(
   config: AgoraRuntimeConfig,
   accessToken: string,
@@ -108,6 +112,7 @@ export async function submitLifecycleRequest(
   return { preview, created };
 }
 
+/** Arrange reported lifecycle events for the shopper’s timeline. */
 export function lifecycleTimeline(record: OrderLifecycleResponse) {
   const steps = ['Submitted'];
   if (record.eligible === false) steps.push('Rejected by eligibility');
@@ -121,6 +126,7 @@ export function lifecycleTimeline(record: OrderLifecycleResponse) {
   return steps;
 }
 
+/** Summarize shipment tracking for an order service request. */
 export function lifecycleTrackingSummary(record: OrderLifecycleResponse) {
   const evidence = record.evidence ?? {};
   const trackingStatus = typeof evidence.returnTrackingStatus === 'string' ? evidence.returnTrackingStatus : undefined;
@@ -133,6 +139,7 @@ export function lifecycleTrackingSummary(record: OrderLifecycleResponse) {
   ].filter(Boolean).join(' · ');
 }
 
+/** Describe the automated steps associated with the request. */
 export function lifecycleAutomationPlan(record: OrderLifecycleResponse) {
   if (record.automationPlan?.length) {
     return record.automationPlan.map((step) => [
@@ -161,10 +168,12 @@ export function lifecycleAutomationPlan(record: OrderLifecycleResponse) {
   ].filter(Boolean);
 }
 
+/** Load service history for the selected purchase. */
 export function loadLifecycleRequests(config: AgoraRuntimeConfig, accessToken: string, orderCode: string) {
   return listOrderLifecycleRequests(config, accessToken, orderCode);
 }
 
+/** Summarize the current state of the selected service request. */
 export function lifecycleSummary(preview?: OrderLifecycleResponse, created?: OrderLifecycleResponse) {
   const status = created?.status ?? preview?.status ?? 'PENDING';
   const rma = created?.rmaCode ?? preview?.rmaCode;

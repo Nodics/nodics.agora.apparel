@@ -3,6 +3,7 @@ import { useState, useRef, type FormEvent } from "react";
 import { customerRecovery, usesSecureRecovery } from "../api/profileClient";
 import type { AgoraRuntimeConfig } from "../runtime/config";
 
+/** Guide the shopper through account recovery. */
 export function CustomerRecovery({config, token}:{config:AgoraRuntimeConfig; token?:string}) {
   const [message,setMessage]=useState("");
   const [secret,setSecret]=useState("");

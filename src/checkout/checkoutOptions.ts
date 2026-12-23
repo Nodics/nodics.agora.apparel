@@ -24,6 +24,7 @@ export function normalizePaymentOptions(input: unknown): readonly PaymentOption[
   return new Set(supported.map(({ code }) => code)).size === supported.length ? supported : [];
 }
 
+/** Adapt the returned shipping choices for checkout selection. */
 export function normalizeShippingOptions(methods?: readonly Partial<ShippingOption>[]) {
   const normalized = (methods ?? []).filter((method) =>
     typeof method.price === 'number' ? Number.isFinite(method.price) && method.price >= 0 :
@@ -40,10 +41,12 @@ export function normalizeShippingOptions(methods?: readonly Partial<ShippingOpti
   return normalized.filter((method) => /^[A-Z]{3}$/.test(method.currency));
 }
 
+/** Find the selected payment method among the returned options. */
 export function paymentOption(code: string, options: readonly PaymentOption[]) {
   return options.find((option) => option.code === code);
 }
 
+/** Build a shopper-facing payment label without displaying full card details. */
 export function maskedPaymentLabel(option: PaymentOption | undefined, cardLast4: string) {
   if (!option) return 'Choose a payment method';
   if (option.collectionMode === 'NONE') return option.label;

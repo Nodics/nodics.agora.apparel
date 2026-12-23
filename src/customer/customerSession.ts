@@ -83,6 +83,7 @@ export function saveAgoraCustomerSession(
   storage.setItem(storageKey, JSON.stringify({ ...session, scope: sessionScope(config) }));
 }
 
+/** Clear saved storefront session state for the current browser. */
 export function clearAgoraCustomerSession(storage?: Pick<Storage, 'removeItem'>) {
   try {
     (storage ?? window.localStorage).removeItem(storageKey);

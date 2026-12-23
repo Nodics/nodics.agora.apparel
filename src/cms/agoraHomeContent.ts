@@ -666,6 +666,7 @@ export function listingPlacements(page: CmsResolvedPageContract | undefined, con
   return result;
 }
 
+/** Extract the supplied storefront sections for the Agora homepage. */
 export function agoraHomeContent(page: CmsResolvedPageContract | undefined, config: AgoraRuntimeConfig): AgoraHomeContent {
   const header = component(page, 'agora.header');
   const hero = component(page, 'agora.heroCarousel');

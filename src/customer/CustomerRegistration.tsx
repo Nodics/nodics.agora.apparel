@@ -9,6 +9,7 @@ interface Props {
   onReturn: (email: string, message?: string) => void;
 }
 
+/** Collect registration details and report the enrollment outcome. */
 export function CustomerRegistration({ config, children, onReturn }: Props) {
   const [offer, setOffer] = useState<SignupAvailability>();
   const [editing, setEditing] = useState(false);

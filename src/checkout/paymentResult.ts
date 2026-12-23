@@ -7,6 +7,7 @@ export interface PaymentResultViewModel {
   readonly retryAvailable: boolean;
 }
 
+/** Adapt the payment outcome for the checkout result view. */
 export function paymentResultViewModel(status?: string, errorMessage?: string, method?: string): PaymentResultViewModel {
   const normalized = String(status ?? '').toUpperCase();
   if (['FAILED', 'DECLINED', 'CANCELLED'].includes(normalized) || errorMessage) {

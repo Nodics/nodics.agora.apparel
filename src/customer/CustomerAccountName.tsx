@@ -8,6 +8,7 @@ interface Props {
   token: string;
 }
 
+/** Show the account name for the current customer. */
 export function CustomerAccountName({ config, token }: Props) {
   const [draft, setDraft] = useState<AccountName>();
   const [message, setMessage] = useState("");
