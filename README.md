@@ -9,7 +9,7 @@ UI package and not a backend module.
 - Owns apparel storefront presentation, responsive UX, browser state, and tests.
 - Owns the renderer contract required by this reusable storefront template.
 - Consumes apparel content, product, price, inventory, media, and publishing
-  data from Kickoff/Online backend APIs.
+  data from the selected deployment’s Online APIs.
 - Must not own Commerce, WCMS, Discovery, Profile, Payment, Fulfillment, Media,
   Process, persistence, tenant policy, or business rules.
 
@@ -37,16 +37,17 @@ and address advertised by the selected runtime. Deployments can set `VITE_STOREF
 npm run verify
 ```
 
-Start and verify this frontend from its own repository. Kickoff owns backend
-runtime topology and data qualification; backend acceptance does not start or
-test the storefront.
+Start and verify this frontend from its own repository. The selected customer
+project supplies backend topology and Sample choices. Backend owners qualify
+those inputs separately.
 
-Release CI checks out the frontend and the matching `development` or `master`
-branch of `Nodics/nodics.kickoff` into separate directories. The renderer mapping
-test reads that checkout through `NODICS_KICKOFF_ROOT`; reference backend records
-remain owned by Kickoff. The existing workflow also supports manual dispatch.
+Ordinary verification uses local renderer inputs. To check an explicitly
+selected backend revision, check it out separately and run
+`NODICS_KICKOFF_ROOT=/absolute/path/to/reference npm run test:reference`.
+Record both revisions with the result. Missing reference data fails this check.
+The storefront build and release jobs need only this repository.
 
-Backend outages display a service-unavailable message with a retry action; an
+Backend outages display a service-unavailable message with a retry action. An
 unpublished CMS page retains its separate maintenance state. These UI contracts
 are tested locally in `test/agoraJourneyContract.test.tsx`. See
 [application-owned Docker startup](docker/README.md).

@@ -11,6 +11,9 @@ on:
       - development
       - master
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     name: Verify on Node ${{ matrix.node-version }}
@@ -24,20 +27,12 @@ jobs:
     defaults:
       run:
         working-directory: app
-    env:
-      NODICS_KICKOFF_ROOT: ${{ github.workspace }}/reference-kickoff
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           path: app
-
-      - name: Checkout reference renderer contracts
-        uses: actions/checkout@v4
-        with:
-          repository: Nodics/nodics.kickoff
-          ref: ${{ github.base_ref || github.ref_name }}
-          path: reference-kickoff
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
